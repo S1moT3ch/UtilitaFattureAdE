@@ -1,0 +1,17 @@
+{
+  "cf": "MNCCRL79L26E038B",
+  "password": "CARLO037",
+  "pin": "8486108097",
+  "save_credentials": true,
+  "piva": "",
+  "tipo_utenza": "Incaricato",
+  "headless": false,
+  "output_dir": "C:\\Users\\canto\\Documents\\Fatture_AdE",
+  "subfolder_per_company": true,
+  "subfolder_per_type": true,
+  "credentials_excel_path": "D:/SIMONE/Sites/Utilita-Corrispettivi/ELENCO UNICONLINE deleghe.xls",
+  "enforce_excel_users_only": false,
+  "appearance_mode": "Light",
+  "log_retention_days": 15,
+  "custom_browser_path": ""
+}

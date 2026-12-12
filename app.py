@@ -1,0 +1,1643 @@
+import os
+import sys
+
+os.environ.setdefault("NODE_SKIP_PLATFORM_CHECK", "1")
+import math
+import re
+import threading
+import subprocess
+import webbrowser
+from datetime import datetime, date
+from dateutil.relativedelta import relativedelta
+from pathlib import Path
+from typing import Optional, List, Dict, Any, Callable, Tuple
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import customtkinter as ctk
+from PIL import Image, ImageTk, ImageDraw
+
+from core.config import (
+    APP_NAME,
+    APP_VERSION,
+    load_config,
+    save_config,
+    get_config_file,
+    LOG_DIR,
+    LOG_FILE,
+    log_to_file,
+    cleanup_old_logs,
+)
+from core.ade_bot import AdeWorker, AdeFattureSession, AdeAuthenticationError
+from core.browser_manager import BrowserNotFoundError, is_legacy_windows
+from core.credentials_manager import load_users_from_excel
+from core.smartcard_detector import get_smartcard_status, SmartCardInfo, format_expiry_date
+
+ctk.set_appearance_mode("Light")
+ctk.set_default_color_theme("blue")
+
+
+def get_asset_path(filename: str) -> str:
+    if hasattr(sys, "_MEIPASS"):
+        base_dir = getattr(sys, "_MEIPASS")
+    elif getattr(sys, "frozen", False):
+        base_dir = os.path.dirname(sys.executable)
+    else:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base_dir, "assets", filename)
+
+
+_GLOBAL_ICON_PHOTOS: Optional[List[Any]] = None
+
+
+def apply_window_icon(window):
+    global _GLOBAL_ICON_PHOTOS
+    try:
+        ico_file = get_asset_path("app_icon.ico")
+        png_file = get_asset_path("app_icon.png")
+
+        if os.path.exists(png_file) and not getattr(window, "_icon_photos_applied", False):
+            try:
+                if _GLOBAL_ICON_PHOTOS is None:
+                    src_img = Image.open(png_file)
+                    _GLOBAL_ICON_PHOTOS = [
+                        ImageTk.PhotoImage(src_img.resize((s, s), Image.Resampling.LANCZOS))
+                        for s in (16, 20, 24, 28, 32, 40, 48, 64, 128, 256)
+                    ]
+                window._cached_icon_photos = _GLOBAL_ICON_PHOTOS
+                window.iconphoto(True, *_GLOBAL_ICON_PHOTOS)
+                window._icon_photos_applied = True
+            except Exception:
+                pass
+
+        if sys.platform == "win32" and os.path.exists(ico_file):
+            try:
+                window.iconbitmap(ico_file)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def create_bootstrap_logout_icon(size: int = 16, color: Tuple[int, int, int] = (255, 255, 255)) -> Image.Image:
+    scale = 4
+    w = size * scale
+    img = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    stroke = max(2, int(1.5 * scale))
+    pad = int(2 * scale)
+    door_x = int(w * 0.56)
+    draw.line([(door_x, pad), (pad, pad), (pad, w - pad), (door_x, w - pad)], fill=color + (255,), width=stroke)
+    mid_y = w // 2
+    arr_start = int(w * 0.38)
+    arr_end = w - pad
+    draw.line([(arr_start, mid_y), (arr_end, mid_y)], fill=color + (255,), width=stroke)
+    head = int(w * 0.18)
+    draw.line([(arr_end - head, mid_y - head), (arr_end, mid_y), (arr_end - head, mid_y + head)], fill=color + (255,), width=stroke)
+    return img.resize((size, size), Image.Resampling.LANCZOS)
+
+
+class CanvasSpinner(tk.Canvas):
+    """Spinner vettoriale fluido ad alta definizione."""
+
+    def __init__(self, master, size: int = 72, line_width: int = 4, **kwargs):
+        super().__init__(master, width=size, height=size, highlightthickness=0, bd=0, **kwargs)
+        self.size = size
+        self.line_width = line_width
+        self.angle = 0
+        self._running = False
+        self._job = None
+        self._sync_bg()
+
+    def _sync_bg(self):
+        mode = ctk.get_appearance_mode()
+        bg = "#161b22" if mode == "Dark" else "#ffffff"
+        self.configure(bg=bg)
+
+    def start(self):
+        if self._running:
+            return
+        self._running = True
+        self._animate()
+
+    def stop(self):
+        self._running = False
+        if self._job:
+            try:
+                self.after_cancel(self._job)
+            except Exception:
+                pass
+            self._job = None
+
+    def _animate(self):
+        if not self._running:
+            return
+        self._sync_bg()
+        self.delete("all")
+        pad = self.line_width + 4
+        x0, y0, x1, y1 = pad, pad, self.size - pad, self.size - pad
+        mode = ctk.get_appearance_mode()
+        track_col = "#30363d" if mode == "Dark" else "#e2e8f0"
+        arc_col = "#fb923c" if mode == "Dark" else "#ea580c"
+        self.create_oval(x0, y0, x1, y1, outline=track_col, width=self.line_width)
+        self.create_arc(x0, y0, x1, y1, start=self.angle, extent=110, style="arc", outline=arc_col, width=self.line_width)
+        self.angle = (self.angle - 10) % 360
+        self._job = self.after(20, self._animate)
+
+
+class AnimatedProgressBar(tk.Canvas):
+    """Barra di avanzamento arrotondata con animazione fluida."""
+
+    def __init__(self, master, width: int = 480, height: int = 18, corner_radius: int = 9, **kwargs):
+        super().__init__(master, width=width, height=height, highlightthickness=0, bd=0, **kwargs)
+        self.bar_width = width
+        self.bar_height = height
+        self.radius = corner_radius
+        self.target_val = 0.0
+        self.curr_val = 0.0
+        self._sync_bg()
+        self._draw()
+
+    def _sync_bg(self):
+        mode = ctk.get_appearance_mode()
+        self.configure(bg="#161b22" if mode == "Dark" else "#ffffff")
+
+    def set(self, value: float):
+        self.target_val = max(0.0, min(1.0, float(value)))
+        self.curr_val = self.target_val
+        self._draw()
+
+    def _round_rect(self, x1, y1, x2, y2, r, **kwargs):
+        pts = [
+            x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+            x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+            x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+        ]
+        return self.create_polygon(pts, smooth=True, **kwargs)
+
+    def _draw(self):
+        self._sync_bg()
+        self.delete("all")
+        mode = ctk.get_appearance_mode()
+        track_col = "#21262d" if mode == "Dark" else "#e2e8f0"
+        fill_col = "#38bdf8" if mode == "Dark" else "#004781"
+        self._round_rect(0, 0, self.bar_width, self.bar_height, self.radius, fill=track_col, outline="")
+        fw = int(self.bar_width * self.curr_val)
+        if fw > self.radius * 2:
+            self._round_rect(0, 0, fw, self.bar_height, self.radius, fill=fill_col, outline="")
+        elif fw > 0:
+            self.create_oval(0, 0, self.bar_height, self.bar_height, fill=fill_col, outline="")
+
+
+class AdeTabSelector(ctk.CTkFrame):
+    """Selettore tab in stile istituzionale Agenzia delle Entrate."""
+
+    def __init__(self, master, values: List[str], command: Optional[Callable[[str], None]] = None, default_value: Optional[str] = None):
+        super().__init__(master, fg_color="transparent")
+        self.values = values
+        self.command = command
+        self.active_value = default_value or values[0]
+        self.buttons: Dict[str, ctk.CTkButton] = {}
+
+        for i, val in enumerate(values):
+            self.grid_columnconfigure(i, weight=1)
+            btn = ctk.CTkButton(
+                self,
+                text=val,
+                height=36,
+                corner_radius=8,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                command=lambda v=val: self._select(v),
+            )
+            btn.grid(row=0, column=i, sticky="ew", padx=(0, 4) if i < len(values) - 1 else (4, 0))
+            self.buttons[val] = btn
+
+        self._refresh_styles()
+
+    def _select(self, value: str):
+        self.active_value = value
+        self._refresh_styles()
+        if self.command:
+            self.command(value)
+
+    def get(self) -> str:
+        return self.active_value
+
+    def set(self, value: str):
+        if value in self.buttons:
+            self.active_value = value
+            self._refresh_styles()
+
+    def _refresh_styles(self):
+        for val, btn in self.buttons.items():
+            if val == self.active_value:
+                btn.configure(
+                    fg_color="#004781",
+                    hover_color="#003366",
+                    text_color="#ffffff",
+                    border_width=0,
+                )
+            else:
+                btn.configure(
+                    fg_color=("#f1f5f9", "#21262d"),
+                    hover_color=("#e2e8f0", "#30363d"),
+                    text_color=("#334155", "#cbd5e1"),
+                    border_width=1,
+                    border_color=("#cbd5e1", "#30363d"),
+                )
+
+
+class UserSelectorDialog(ctk.CTkToplevel):
+    """Finestra di selezione rapida utente da file Excel (.xls / .xlsx)."""
+
+    def __init__(self, master, users: List[Dict[str, Any]], on_select: Callable[[Dict[str, Any]], None]):
+        super().__init__(master)
+        self.title("Seleziona Utenza da Elenco")
+        self.geometry("620x460")
+        self.transient(master)
+        self.grab_set()
+        apply_window_icon(self)
+
+        self.users = users
+        self.on_select = on_select
+        self.filtered_users = list(users)
+
+        self._build_ui()
+
+    def _build_ui(self):
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
+        top.grid_columnconfigure(0, weight=1)
+
+        self.entry_search = ctk.CTkEntry(top, placeholder_text="Cerca per nominativo o Codice Fiscale...", height=34)
+        self.entry_search.grid(row=0, column=0, sticky="ew")
+        self.entry_search.bind("<KeyRelease>", lambda e: self._filter())
+        self.after(100, self.entry_search.focus_set)
+
+        list_frame = ctk.CTkScrollableFrame(self)
+        list_frame.grid(row=1, column=0, sticky="nsew", padx=16, pady=6)
+        list_frame.grid_columnconfigure(0, weight=1)
+        self.list_frame = list_frame
+
+        self._render_list()
+
+    def _filter(self):
+        q = self.entry_search.get().strip().lower()
+        if not q:
+            self.filtered_users = list(self.users)
+        else:
+            self.filtered_users = [
+                u for u in self.users
+                if q in u.get("nominativo", "").lower() or q in u.get("cf", "").lower()
+            ]
+        self._render_list()
+
+    def _render_list(self):
+        for w in self.list_frame.winfo_children():
+            w.destroy()
+
+        if not self.filtered_users:
+            ctk.CTkLabel(self.list_frame, text="Nessuna utenza trovata.", text_color="#64748b").pack(pady=20)
+            return
+
+        for u in self.filtered_users[:120]:
+            label = f"{u.get('nominativo', '')}  —  {u.get('cf', '')}"
+            btn = ctk.CTkButton(
+                self.list_frame,
+                text=label,
+                anchor="w",
+                height=34,
+                fg_color=("#f8fafc", "#1e293b"),
+                hover_color=("#e0f2fe", "#0f3460"),
+                text_color=("#0f172a", "#f8fafc"),
+                command=lambda user=u: self._choose(user),
+            )
+            btn.pack(fill="x", pady=2)
+
+    def _choose(self, user: Dict[str, Any]):
+        self.on_select(user)
+        self.destroy()
+
+
+class CompanySelectorDialog(ctk.CTkToplevel):
+    """Finestra modale per selezionare l'azienda delegata quando sono presenti più deleghe."""
+
+    def __init__(self, master, options: List[Dict[str, str]]):
+        super().__init__(master)
+        self.title("Seleziona Azienda / Delega")
+        self.geometry("560x400")
+        self.transient(master)
+        self.grab_set()
+        apply_window_icon(self)
+
+        self.result: str = options[0]["value"] if options else ""
+        self.options = options
+
+        ctk.CTkLabel(
+            self,
+            text="Seleziona l'azienda su cui operare:",
+            font=ctk.CTkFont(size=15, weight="bold"),
+        ).pack(padx=16, pady=(14, 8), anchor="w")
+
+        scroll = ctk.CTkScrollableFrame(self)
+        scroll.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+
+        for item in options:
+            txt = item.get("text") or item.get("piva") or item.get("value")
+            ctk.CTkButton(
+                scroll,
+                text=txt,
+                anchor="w",
+                height=36,
+                fg_color=("#f1f5f9", "#1e293b"),
+                hover_color=("#dbeafe", "#004781"),
+                text_color=("#0f172a", "#f8fafc"),
+                command=lambda v=item["value"]: self._pick(v),
+            ).pack(fill="x", pady=3)
+
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+
+    def _pick(self, val: str):
+        self.result = val
+        self.destroy()
+
+    def _cancel(self):
+        self.destroy()
+
+
+class SettingsDialog(ctk.CTkToplevel):
+    """Finestra Impostazioni di Utilità Fatture AdE."""
+
+    def __init__(self, master, config: dict, on_save: Callable[[dict], None]):
+        super().__init__(master)
+        self.title(f"Impostazioni — {APP_NAME}")
+        self.geometry("620x560")
+        self.transient(master)
+        self.grab_set()
+        apply_window_icon(self)
+
+        self.config_data = dict(config)
+        self.on_save = on_save
+        self._build_ui()
+
+    def _build_ui(self):
+        scroll = ctk.CTkScrollableFrame(self)
+        scroll.pack(fill="both", expand=True, padx=18, pady=16)
+
+        ctk.CTkLabel(scroll, text="Preferenze Generali", font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", pady=(0, 10))
+
+        # Tema
+        row_theme = ctk.CTkFrame(scroll, fg_color="transparent")
+        row_theme.pack(fill="x", pady=6)
+        ctk.CTkLabel(row_theme, text="Tema grafico:", width=180, anchor="w").pack(side="left")
+        self.var_theme = ctk.StringVar(value=self.config_data.get("appearance_mode", "Light"))
+        ctk.CTkOptionMenu(row_theme, values=["Light", "Dark"], variable=self.var_theme).pack(side="left")
+
+        # Browser headless
+        self.var_headless = ctk.BooleanVar(value=bool(self.config_data.get("headless", False)))
+        ctk.CTkCheckBox(
+            scroll,
+            text="Esegui browser in background (modalità invisibile / headless)",
+            variable=self.var_headless,
+        ).pack(anchor="w", pady=8)
+
+        # Sottocartelle
+        self.var_sub_comp = ctk.BooleanVar(value=bool(self.config_data.get("subfolder_per_company", True)))
+        ctk.CTkCheckBox(
+            scroll,
+            text="Crea sottocartella dedicata per ciascuna Azienda / P.IVA",
+            variable=self.var_sub_comp,
+        ).pack(anchor="w", pady=4)
+
+        self.var_sub_type = ctk.BooleanVar(value=bool(self.config_data.get("subfolder_per_type", True)))
+        ctk.CTkCheckBox(
+            scroll,
+            text="Separa i PDF in sottocartelle Fatture_Emessa / Fatture_Ricevuta",
+            variable=self.var_sub_type,
+        ).pack(anchor="w", pady=4)
+
+        # Cartella Output
+        ctk.CTkLabel(scroll, text="Cartella Base Salvataggio PDF:", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(12, 4))
+        row_out = ctk.CTkFrame(scroll, fg_color="transparent")
+        row_out.pack(fill="x", pady=(0, 8))
+        self.entry_out = ctk.CTkEntry(row_out)
+        self.entry_out.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.entry_out.insert(0, self.config_data.get("output_dir", ""))
+        ctk.CTkButton(row_out, text="Sfoglia...", width=80, command=self._browse_out).pack(side="right")
+
+        # File Excel Credenziali
+        ctk.CTkLabel(scroll, text="File Excel Elenco Credenziali (.xls / .xlsx):", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(10, 4))
+        row_xls = ctk.CTkFrame(scroll, fg_color="transparent")
+        row_xls.pack(fill="x", pady=(0, 8))
+        self.entry_xls = ctk.CTkEntry(row_xls)
+        self.entry_xls.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.entry_xls.insert(0, self.config_data.get("credentials_excel_path", ""))
+        ctk.CTkButton(row_xls, text="Sfoglia...", width=80, command=self._browse_xls).pack(side="right")
+
+        # Custom Browser Path
+        ctk.CTkLabel(scroll, text="Percorso Browser Personalizzato (opzionale):", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(10, 4))
+        row_brw = ctk.CTkFrame(scroll, fg_color="transparent")
+        row_brw.pack(fill="x", pady=(0, 8))
+        self.entry_browser = ctk.CTkEntry(row_brw, placeholder_text="Lascia vuoto per rilevamento automatico")
+        self.entry_browser.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.entry_browser.insert(0, self.config_data.get("custom_browser_path", ""))
+        ctk.CTkButton(row_brw, text="Sfoglia...", width=80, command=self._browse_exe).pack(side="right")
+
+        # Retention Log
+        row_ret = ctk.CTkFrame(scroll, fg_color="transparent")
+        row_ret.pack(fill="x", pady=(10, 8))
+        ctk.CTkLabel(row_ret, text="Conservazione log (giorni):", width=180, anchor="w").pack(side="left")
+        self.entry_ret = ctk.CTkEntry(row_ret, width=80)
+        self.entry_ret.pack(side="left")
+        self.entry_ret.insert(0, str(self.config_data.get("log_retention_days", 15)))
+
+        # Bottoni Salva / Annulla
+        btn_bar = ctk.CTkFrame(self, fg_color="transparent")
+        btn_bar.pack(fill="x", padx=18, pady=(0, 14))
+        ctk.CTkButton(btn_bar, text="Annulla", fg_color="#64748b", hover_color="#475569", command=self.destroy).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(btn_bar, text="Salva Impostazioni", fg_color="#004781", hover_color="#003366", command=self._save).pack(side="right")
+
+    def _browse_out(self):
+        d = filedialog.askdirectory(initialdir=self.entry_out.get() or str(Path.home()))
+        if d:
+            self.entry_out.delete(0, "end")
+            self.entry_out.insert(0, d)
+
+    def _browse_xls(self):
+        f = filedialog.askopenfilename(filetypes=[("Excel", "*.xls *.xlsx")])
+        if f:
+            self.entry_xls.delete(0, "end")
+            self.entry_xls.insert(0, f)
+
+    def _browse_exe(self):
+        f = filedialog.askopenfilename(filetypes=[("Eseguibile", "*.exe"), ("Tutti i file", "*.*")])
+        if f:
+            self.entry_browser.delete(0, "end")
+            self.entry_browser.insert(0, f)
+
+    def _save(self):
+        self.config_data["appearance_mode"] = self.var_theme.get()
+        self.config_data["headless"] = self.var_headless.get()
+        self.config_data["subfolder_per_company"] = self.var_sub_comp.get()
+        self.config_data["subfolder_per_type"] = self.var_sub_type.get()
+        self.config_data["output_dir"] = self.entry_out.get().strip() or str(Path.home() / "Documents" / "Fatture_AdE")
+        self.config_data["credentials_excel_path"] = self.entry_xls.get().strip()
+        self.config_data["custom_browser_path"] = self.entry_browser.get().strip()
+        try:
+            self.config_data["log_retention_days"] = max(1, int(self.entry_ret.get().strip()))
+        except Exception:
+            self.config_data["log_retention_days"] = 15
+
+        self.on_save(self.config_data)
+        self.destroy()
+
+
+class UtilitaFattureApp(ctk.CTk):
+    """
+    Applicazione desktop 'Utilità Fatture AdE' per la consultazione e lo scaricamento
+    in PDF delle Fatture Emesse e Ricevute dal portale dell'Agenzia delle Entrate.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.title(f"{APP_NAME} — Agenzia delle Entrate (v{APP_VERSION})")
+        self.geometry("1240x860")
+        self.minsize(1050, 720)
+
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SCTechnologies.UtilitaFattureAdE.1")
+            except Exception:
+                pass
+        apply_window_icon(self)
+        self.after(50, lambda: self.state("zoomed"))
+
+        self.config = load_config()
+        try:
+            log_to_file("=================================================================", "INFO")
+            log_to_file(f"Avvio applicativo {APP_NAME} v{APP_VERSION}", "INFO")
+            log_to_file(f"File configurazione: {get_config_file()}", "INFO")
+            retention = int(self.config.get("log_retention_days", 15))
+            if retention > 0:
+                cleanup_old_logs(retention)
+        except Exception:
+            pass
+
+        initial_appearance = str(self.config.get("appearance_mode", "Light")).capitalize()
+        if initial_appearance in ("Light", "Dark", "System"):
+            ctk.set_appearance_mode(initial_appearance)
+
+        self.worker: Optional[AdeWorker] = None
+        self.cancel_event = threading.Event()
+        self.is_busy = False
+        self.current_screen = "login"
+        self.active_piva = ""
+        self.active_company_name = ""
+        self._users_list: List[Dict[str, Any]] = []
+        self._invoices_data: List[Dict[str, Any]] = []
+        self._filtered_invoices: List[Dict[str, Any]] = []
+        self._current_tipo_fattura = "emesse"
+
+        self.configure(fg_color=("#edf2f7", "#0d1117"))
+        self.protocol("WM_DELETE_WINDOW", self._on_window_close_request)
+
+        self._setup_ui()
+        self._apply_treeview_theme()
+        self._set_default_dates()
+        self._reload_credentials_from_excel()
+
+        self.bind_all("<Control-a>", lambda e: self._open_user_selector())
+        self.bind_all("<Control-s>", lambda e: self._open_settings())
+        self.bind("<Return>", self._on_enter_pressed)
+
+        self._show_screen("login")
+        self.after(150, self._set_initial_focus)
+
+    def _setup_ui(self):
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=0)
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=0)
+
+        # 1. TOP BAR ISTITUZIONALE (#003366)
+        self.top_bar = ctk.CTkFrame(self, height=46, corner_radius=0, fg_color="#003366")
+        self.top_bar.grid(row=0, column=0, sticky="ew")
+        self.top_bar.pack_propagate(False)
+
+        logo_path = get_asset_path("sctechnologies_header_blue.png")
+        if os.path.exists(logo_path):
+            self.header_logo_img = ctk.CTkImage(
+                light_image=Image.open(logo_path),
+                dark_image=Image.open(logo_path),
+                size=(181, 32),
+            )
+            ctk.CTkLabel(self.top_bar, image=self.header_logo_img, text="").pack(side="left", padx=(20, 12), pady=7)
+
+        ctk.CTkLabel(
+            self.top_bar,
+            text=f"|  {APP_NAME}",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color="#e2e8f0",
+        ).pack(side="left", pady=7)
+
+        self.header_right = ctk.CTkFrame(self.top_bar, fg_color="transparent")
+        self.header_right.pack(side="right", padx=16, pady=9)
+
+        logout_pil_img = create_bootstrap_logout_icon(16, color=(255, 255, 255))
+        self.logout_icon = ctk.CTkImage(light_image=logout_pil_img, dark_image=logout_pil_img, size=(16, 16))
+
+        self.btn_header_logout = ctk.CTkButton(
+            self.header_right,
+            text=" Disconnetti",
+            image=self.logout_icon,
+            compound="left",
+            width=116,
+            height=28,
+            corner_radius=6,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#8b1e28",
+            hover_color="#991b1b",
+            border_width=1,
+            border_color="#f87171",
+            text_color="#ffffff",
+            command=self._on_logout,
+        )
+
+        self.btn_header_settings = ctk.CTkButton(
+            self.header_right,
+            text="⚙ Impostazioni",
+            width=116,
+            height=28,
+            corner_radius=6,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#004781",
+            hover_color="#002244",
+            border_width=1,
+            border_color="#38bdf8",
+            text_color="#ffffff",
+            command=self._open_settings,
+        )
+        self.btn_header_settings.pack(side="right", padx=(8, 0))
+
+        # 2. MAIN CONTAINER
+        self.main_container = ctk.CTkFrame(self, fg_color="transparent")
+        self.main_container.grid(row=1, column=0, sticky="nsew", padx=16, pady=12)
+        self.main_container.grid_columnconfigure(0, weight=1)
+        self.main_container.grid_rowconfigure(0, weight=1)
+
+        self._build_screen_login()
+        self._build_screen_progress()
+        self._build_screen_results()
+
+        # 3. FOOTER BAR ISTITUZIONALE (#003366)
+        self.footer_bar = ctk.CTkFrame(self, height=30, corner_radius=0, fg_color="#003366")
+        self.footer_bar.grid(row=2, column=0, sticky="ew")
+        self.footer_bar.pack_propagate(False)
+
+        ctk.CTkLabel(
+            self.footer_bar,
+            text=f"© SC Technologies — {APP_NAME} v{APP_VERSION}  |  Automazione Consultazione & PDF Fatture Agenzia delle Entrate",
+            font=ctk.CTkFont(size=11),
+            text_color="#cbd5e1",
+        ).pack(side="left", padx=20)
+
+    def _build_screen_login(self):
+        self.screen_login = ctk.CTkFrame(self.main_container, fg_color="transparent")
+        self.screen_login.grid_columnconfigure(0, weight=1)
+        self.screen_login.grid_rowconfigure(0, weight=1)
+
+        center_wrapper = ctk.CTkFrame(self.screen_login, fg_color="transparent")
+        center_wrapper.place(relx=0.5, rely=0.5, anchor="center")
+
+        ade_logo_light = get_asset_path("logo_ade_light.png")
+        ade_logo_dark = get_asset_path("logo_ade_dark.png")
+        if os.path.exists(ade_logo_light) and os.path.exists(ade_logo_dark):
+            self.ade_login_logo_img = ctk.CTkImage(
+                light_image=Image.open(ade_logo_light),
+                dark_image=Image.open(ade_logo_dark),
+                size=(182, 56),
+            )
+            ctk.CTkLabel(center_wrapper, image=self.ade_login_logo_img, text="").pack(pady=(0, 12))
+
+        ctk.CTkLabel(
+            center_wrapper,
+            text="Accedi all'area riservata",
+            font=ctk.CTkFont(size=25, weight="bold"),
+            text_color=("#0f172a", "#f8fafc"),
+        ).pack(pady=(0, 16))
+
+        login_card = ctk.CTkFrame(
+            center_wrapper,
+            width=480,
+            corner_radius=12,
+            fg_color=("#ffffff", "#161b22"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        login_card.pack()
+
+        self.seg_login_mode = AdeTabSelector(
+            login_card,
+            values=["Fisconline/Entratel", "Smart Card / CNS"],
+            command=self._on_login_mode_changed,
+            default_value="Fisconline/Entratel",
+        )
+        self.seg_login_mode.pack(fill="x", padx=34, pady=(20, 0))
+
+        # --- Card Fisconline / Entratel ---
+        self.card_fisconline = ctk.CTkFrame(login_card, fg_color="transparent")
+        self.card_fisconline.pack(fill="x", padx=34, pady=(14, 24))
+
+        ctk.CTkLabel(
+            self.card_fisconline,
+            text="Accedi con le credenziali dell'Agenzia delle Entrate (Fisconline o Entratel).",
+            font=ctk.CTkFont(size=12),
+            text_color=("#475569", "#94a3b8"),
+            wraplength=410,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 12))
+
+        # Banner errore login
+        self.login_error_box = ctk.CTkFrame(
+            self.card_fisconline,
+            fg_color=("#fee2e2", "#450a0a"),
+            border_width=1,
+            border_color=("#ef4444", "#b91c1c"),
+            corner_radius=8,
+        )
+        self.lbl_login_error_msg = ctk.CTkLabel(
+            self.login_error_box,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=("#991b1b", "#fca5a5"),
+            wraplength=390,
+            justify="left",
+        )
+        self.lbl_login_error_msg.pack(anchor="w", padx=12, pady=8)
+
+        # Campo CF
+        row_cf_lbl = ctk.CTkFrame(self.card_fisconline, fg_color="transparent")
+        row_cf_lbl.pack(fill="x", pady=(4, 2))
+        ctk.CTkLabel(row_cf_lbl, text="Codice Fiscale / Nome utente:", font=ctk.CTkFont(size=12, weight="bold")).pack(side="left")
+        self.btn_pick_user = ctk.CTkButton(
+            row_cf_lbl,
+            text="📋 Elenco (Ctrl+A)",
+            width=110,
+            height=22,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#f1f5f9", "#21262d"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._open_user_selector,
+        )
+        self.btn_pick_user.pack(side="right")
+
+        self.entry_cf = ctk.CTkEntry(self.card_fisconline, width=412, height=36, placeholder_text="Es. RSSMRA80A01H501U")
+        self.entry_cf.pack(fill="x", pady=(0, 8))
+        if self.config.get("cf"):
+            self.entry_cf.insert(0, self.config["cf"])
+
+        # Password & PIN
+        row_creds = ctk.CTkFrame(self.card_fisconline, fg_color="transparent")
+        row_creds.pack(fill="x", pady=(0, 8))
+        row_creds.grid_columnconfigure(0, weight=1)
+        row_creds.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(row_creds, text="Password:", font=ctk.CTkFont(size=12, weight="bold")).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(row_creds, text="PIN:", font=ctk.CTkFont(size=12, weight="bold")).grid(row=0, column=1, sticky="w", padx=(8, 0))
+
+        self.entry_password = ctk.CTkEntry(row_creds, height=36, show="•", placeholder_text="Password")
+        self.entry_password.grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        if self.config.get("password"):
+            self.entry_password.insert(0, self.config["password"])
+
+        self.entry_pin = ctk.CTkEntry(row_creds, height=36, show="•", placeholder_text="PIN")
+        self.entry_pin.grid(row=1, column=1, sticky="ew", padx=(4, 0))
+        if self.config.get("pin"):
+            self.entry_pin.insert(0, self.config["pin"])
+
+        # P.IVA target opzionale
+        ctk.CTkLabel(
+            self.card_fisconline,
+            text="Partita IVA Azienda (opzionale, se Incaricato):",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).pack(anchor="w", pady=(2, 2))
+        self.entry_piva = ctk.CTkEntry(self.card_fisconline, height=34, placeholder_text="Es. 06547940723 (lascia vuoto per scelta automatica)")
+        self.entry_piva.pack(fill="x", pady=(0, 10))
+        if self.config.get("piva"):
+            self.entry_piva.insert(0, self.config["piva"])
+
+        self.var_save_creds = ctk.BooleanVar(value=bool(self.config.get("save_credentials", True)))
+        ctk.CTkCheckBox(
+            self.card_fisconline,
+            text="Ricorda credenziali su questo computer",
+            variable=self.var_save_creds,
+            font=ctk.CTkFont(size=12),
+        ).pack(anchor="w", pady=(0, 14))
+
+        self.btn_login = ctk.CTkButton(
+            self.card_fisconline,
+            text="Accedi ad Agenzia delle Entrate",
+            height=42,
+            corner_radius=8,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="#004781",
+            hover_color="#003366",
+            command=self._start_login_process,
+        )
+        self.btn_login.pack(fill="x")
+
+        # --- Card Smart Card / CNS ---
+        self.card_cns = ctk.CTkFrame(login_card, fg_color="transparent")
+        self.lbl_cns_status = ctk.CTkLabel(
+            self.card_cns,
+            text="Verifica lettore Smart Card / CNS in corso...",
+            font=ctk.CTkFont(size=12),
+            wraplength=410,
+            justify="left",
+        )
+        self.lbl_cns_status.pack(anchor="w", pady=(0, 14))
+
+        self.btn_login_cns = ctk.CTkButton(
+            self.card_cns,
+            text="🔐 Accedi con Smart Card / CNS",
+            height=42,
+            corner_radius=8,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="#004781",
+            hover_color="#003366",
+            command=self._start_login_process_cns,
+        )
+        self.btn_login_cns.pack(fill="x", pady=(0, 10))
+
+        ctk.CTkButton(
+            self.card_cns,
+            text="🔄 Aggiorna stato Smart Card",
+            height=32,
+            fg_color=("#f1f5f9", "#21262d"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._refresh_cns_status,
+        ).pack(fill="x")
+
+    def _on_login_mode_changed(self, mode: str):
+        if mode == "Fisconline/Entratel":
+            self.card_cns.pack_forget()
+            self.card_fisconline.pack(fill="x", padx=34, pady=(14, 24))
+        else:
+            self.card_fisconline.pack_forget()
+            self.card_cns.pack(fill="x", padx=34, pady=(14, 24))
+            self._refresh_cns_status()
+
+    def _refresh_cns_status(self):
+        try:
+            info: SmartCardInfo = get_smartcard_status()
+            if info and info.has_certificate:
+                exp = format_expiry_date(info.valid_to) if hasattr(info, "valid_to") else ""
+                self.lbl_cns_status.configure(
+                    text=f"✅ Certificato rilevato: {info.subject_cn or 'Smart Card'}\nScadenza: {exp}",
+                    text_color=("#15803d", "#4ade80"),
+                )
+            else:
+                self.lbl_cns_status.configure(
+                    text="⚠️ Nessuna Smart Card / CNS rilevata. Inserisci il dispositivo nel lettore e riprova.",
+                    text_color=("#b45309", "#fbbf24"),
+                )
+        except Exception as e:
+            self.lbl_cns_status.configure(text=f"Stato lettore CNS: {e}", text_color="#64748b")
+
+    def _build_screen_progress(self):
+        self.screen_progress = ctk.CTkFrame(self.main_container, fg_color="transparent")
+        self.screen_progress.grid_columnconfigure(0, weight=1)
+        self.screen_progress.grid_rowconfigure(0, weight=1)
+
+        center_card = ctk.CTkFrame(
+            self.screen_progress,
+            width=640,
+            corner_radius=18,
+            fg_color=("#ffffff", "#161b22"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        center_card.place(relx=0.5, rely=0.5, anchor="center")
+
+        pad_box = ctk.CTkFrame(center_card, fg_color="transparent")
+        pad_box.pack(fill="x", padx=36, pady=32)
+
+        self.big_spinner = CanvasSpinner(pad_box, size=72, line_width=4)
+        self.big_spinner.pack(pady=(0, 14))
+
+        self.lbl_big_perc = ctk.CTkLabel(
+            pad_box,
+            text="0%",
+            font=ctk.CTkFont(size=36, weight="bold"),
+            text_color=("#ea580c", "#fb923c"),
+        )
+        self.lbl_big_perc.pack(pady=(0, 10))
+
+        self.big_progress_bar = AnimatedProgressBar(pad_box, width=480, height=18, corner_radius=9)
+        self.big_progress_bar.pack(pady=(0, 18))
+
+        self.box_single_line = ctk.CTkFrame(
+            pad_box,
+            height=44,
+            corner_radius=8,
+            fg_color=("#f8fafc", "#0d1117"),
+            border_width=1,
+            border_color=("#cbd5e1", "#21262d"),
+        )
+        self.box_single_line.pack(fill="x", pady=(0, 22))
+        self.box_single_line.pack_propagate(False)
+
+        inner_box = ctk.CTkFrame(self.box_single_line, fg_color="transparent")
+        inner_box.place(relx=0.5, rely=0.5, anchor="center")
+
+        ctk.CTkLabel(inner_box, text="⚡", font=ctk.CTkFont(size=14)).pack(side="left", padx=(0, 8))
+        self.lbl_single_line_status = ctk.CTkLabel(
+            inner_box,
+            text="Avvio worker Playwright per Agenzia delle Entrate...",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#003366", "#f8fafc"),
+            anchor="center",
+        )
+        self.lbl_single_line_status.pack(side="left")
+
+        self.btn_stop = ctk.CTkButton(
+            pad_box,
+            text="⏹  INTERROMPI OPERAZIONE",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            height=38,
+            corner_radius=8,
+            fg_color=("#fee2e2", "#450a0a"),
+            hover_color=("#fecaca", "#7f1d1d"),
+            text_color="#dc2626",
+            border_width=1,
+            border_color="#fca5a5",
+            command=self._stop_process,
+        )
+        self.btn_stop.pack()
+
+    def _build_screen_results(self):
+        self.screen_results = ctk.CTkFrame(self.main_container, fg_color="transparent")
+        self.screen_results.grid_columnconfigure(0, weight=1)
+        self.screen_results.grid_rowconfigure(3, weight=1)
+
+        # 1. BARRA AZIENDA CONNESSA & TIPO FATTURE
+        top_bar = ctk.CTkFrame(
+            self.screen_results,
+            height=50,
+            corner_radius=12,
+            fg_color=("#ffffff", "#161b22"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        top_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        top_bar.grid_columnconfigure(0, weight=1)
+
+        self.lbl_active_company = ctk.CTkLabel(
+            top_bar,
+            text="🏢 Utenza Attiva: Rilevamento...",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=("#003366", "#38bdf8"),
+        )
+        self.lbl_active_company.grid(row=0, column=0, padx=14, pady=10, sticky="w")
+
+        self.seg_tipo_fattura = AdeTabSelector(
+            top_bar,
+            values=["Fatture Emesse", "Fatture Ricevute"],
+            command=self._on_tipo_fattura_changed,
+            default_value="Fatture Emesse",
+        )
+        self.seg_tipo_fattura.grid(row=0, column=1, padx=14, pady=7, sticky="e")
+
+        # 2. PANNELLO PERIODO, DESTINAZIONE & AZIONI PDF
+        panel_ctrl = ctk.CTkFrame(
+            self.screen_results,
+            corner_radius=12,
+            fg_color=("#ffffff", "#161b22"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        panel_ctrl.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        panel_ctrl.grid_columnconfigure(0, weight=2)
+        panel_ctrl.grid_columnconfigure(1, weight=3)
+        panel_ctrl.grid_columnconfigure(2, weight=2)
+
+        # Col 0: Periodo
+        col_dates = ctk.CTkFrame(panel_ctrl, fg_color="transparent")
+        col_dates.grid(row=0, column=0, padx=14, pady=10, sticky="nsew")
+
+        ctk.CTkLabel(
+            col_dates,
+            text="Periodo Ricerca (Dal — Al):",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#334155", "#cbd5e1"),
+        ).pack(anchor="w", pady=(0, 3))
+
+        row_d = ctk.CTkFrame(col_dates, fg_color="transparent")
+        row_d.pack(fill="x", pady=(0, 4))
+        row_d.grid_columnconfigure(0, weight=1)
+        row_d.grid_columnconfigure(1, weight=1)
+
+        self.entry_date_from = ctk.CTkEntry(row_d, height=32, placeholder_text="Dal: GG/MM/AAAA")
+        self.entry_date_from.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self.entry_date_to = ctk.CTkEntry(row_d, height=32, placeholder_text="Al: GG/MM/AAAA")
+        self.entry_date_to.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+
+        row_short = ctk.CTkFrame(col_dates, fg_color="transparent")
+        row_short.pack(fill="x")
+        for c in range(3):
+            row_short.grid_columnconfigure(c, weight=1)
+        ctk.CTkButton(
+            row_short, text="Mese Corrente", height=24, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#f1f5f9", "#21262d"), text_color=("#334155", "#cbd5e1"),
+            command=self._set_current_month,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 2))
+        ctk.CTkButton(
+            row_short, text="◀ Mese Prec.", height=24, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#f1f5f9", "#21262d"), text_color=("#334155", "#cbd5e1"),
+            command=self._step_one_month_back,
+        ).grid(row=0, column=1, sticky="ew", padx=2)
+        ctk.CTkButton(
+            row_short, text="Mese Succ. ▶", height=24, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#f1f5f9", "#21262d"), text_color=("#334155", "#cbd5e1"),
+            command=self._step_one_month_forward,
+        ).grid(row=0, column=2, sticky="ew", padx=(2, 0))
+
+        # Col 1: Cartella Destinazione
+        col_dest = ctk.CTkFrame(panel_ctrl, fg_color="transparent")
+        col_dest.grid(row=0, column=1, padx=10, pady=10, sticky="nsew")
+        col_dest.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            col_dest,
+            text="Cartella Destinazione PDF:",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#334155", "#cbd5e1"),
+        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 3))
+
+        self.entry_out_dir = ctk.CTkEntry(col_dest, height=32)
+        self.entry_out_dir.grid(row=1, column=0, sticky="ew", padx=(0, 6))
+        self.entry_out_dir.insert(0, self.config.get("output_dir", str(Path.home() / "Documents" / "Fatture_AdE")))
+
+        ctk.CTkButton(
+            col_dest, text="Sfoglia...", width=76, height=32,
+            fg_color=("#f1f5f9", "#21262d"), text_color=("#334155", "#cbd5e1"),
+            command=self._browse_folder,
+        ).grid(row=1, column=1, padx=(0, 4))
+
+        ctk.CTkButton(
+            col_dest, text="📂 Apri", width=70, height=32,
+            fg_color=("#f1f5f9", "#21262d"), text_color=("#334155", "#cbd5e1"),
+            command=self._open_output_folder,
+        ).grid(row=1, column=2)
+
+        # Filtro rapido tabella
+        self.entry_filter = ctk.CTkEntry(col_dest, height=28, placeholder_text="🔎 Filtra tabella per numero, controparte, SdI...")
+        self.entry_filter.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        self.entry_filter.bind("<KeyRelease>", lambda e: self._apply_table_filter())
+
+        # Col 2: Bottoni Azioni
+        col_actions = ctk.CTkFrame(panel_ctrl, fg_color="transparent")
+        col_actions.grid(row=0, column=2, padx=14, pady=10, sticky="nsew")
+        col_actions.grid_columnconfigure(0, weight=1)
+
+        self.btn_search_invoices = ctk.CTkButton(
+            col_actions,
+            text="🔍 Carica / Aggiorna Fatture",
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#004781",
+            hover_color="#003366",
+            command=self._reload_invoices_period,
+        )
+        self.btn_search_invoices.pack(fill="x", pady=(0, 6))
+
+        row_dl = ctk.CTkFrame(col_actions, fg_color="transparent")
+        row_dl.pack(fill="x")
+        row_dl.grid_columnconfigure(0, weight=1)
+        row_dl.grid_columnconfigure(1, weight=1)
+
+        self.btn_download_selected = ctk.CTkButton(
+            row_dl,
+            text="📥 Scarica Selezionate",
+            height=34,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#15803d",
+            hover_color="#166534",
+            command=lambda: self._download_pdfs(selected_only=True),
+        )
+        self.btn_download_selected.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+
+        self.btn_download_all = ctk.CTkButton(
+            row_dl,
+            text="📥 Scarica Tutte (PDF)",
+            height=34,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#ea580c",
+            hover_color="#c2410c",
+            command=lambda: self._download_pdfs(selected_only=False),
+        )
+        self.btn_download_all.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+
+        # 3. KPI SUMMARY BAR
+        kpi_bar = ctk.CTkFrame(self.screen_results, fg_color="transparent")
+        kpi_bar.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        for i in range(4):
+            kpi_bar.grid_columnconfigure(i, weight=1)
+
+        self.lbl_kpi_count = self._create_kpi_card(kpi_bar, 0, "Fatture Individuate", "0", ("#003366", "#38bdf8"))
+        self.lbl_kpi_selected = self._create_kpi_card(kpi_bar, 1, "Selezionate", "0", ("#15803d", "#4ade80"))
+        self.lbl_kpi_imponibile = self._create_kpi_card(kpi_bar, 2, "Totale Imponibile", "€ 0,00", ("#0f172a", "#f8fafc"))
+        self.lbl_kpi_imposta = self._create_kpi_card(kpi_bar, 3, "Totale Imposta", "€ 0,00", ("#ea580c", "#fb923c"))
+
+        # 4. TABELLA FATTURE
+        table_card = ctk.CTkFrame(
+            self.screen_results,
+            corner_radius=12,
+            fg_color=("#ffffff", "#161b22"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        table_card.grid(row=3, column=0, sticky="nsew", pady=(0, 8))
+        table_card.grid_columnconfigure(0, weight=1)
+        table_card.grid_rowconfigure(1, weight=1)
+
+        t_header = ctk.CTkFrame(table_card, fg_color="transparent")
+        t_header.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 4))
+        ctk.CTkLabel(
+            t_header,
+            text="Elenco Fatture (doppio click su una riga per scaricare subito il PDF)",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            t_header, text="Deseleziona", width=90, height=24, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#f1f5f9", "#21262d"), text_color=("#334155", "#cbd5e1"),
+            command=self._deselect_all_rows,
+        ).pack(side="right", padx=(4, 0))
+        ctk.CTkButton(
+            t_header, text="Seleziona Tutte", width=100, height=24, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#f1f5f9", "#21262d"), text_color=("#334155", "#cbd5e1"),
+            command=self._select_all_rows,
+        ).pack(side="right")
+
+        tree_wrap = ctk.CTkFrame(table_card, fg_color="transparent")
+        tree_wrap.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
+        tree_wrap.grid_columnconfigure(0, weight=1)
+        tree_wrap.grid_rowconfigure(0, weight=1)
+
+        cols = ("tipo_doc", "numero", "data", "controparte", "imponibile", "imposta", "sdi", "stato", "bollo")
+        self.tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", selectmode="extended")
+        headings = {
+            "tipo_doc": ("Tipo Documento", 190),
+            "numero": ("Numero Doc.", 110),
+            "data": ("Data Emiss.", 95),
+            "controparte": ("Controparte (P.IVA/CF)", 140),
+            "imponibile": ("Imponibile", 105),
+            "imposta": ("Imposta", 95),
+            "sdi": ("Id SdI / File", 125),
+            "stato": ("Consegna / Ricezione", 170),
+            "bollo": ("Bollo", 60),
+        }
+        for c, (txt, w) in headings.items():
+            self.tree.heading(c, text=txt)
+            anchor = "e" if c in ("imponibile", "imposta") else ("center" if c in ("data", "bollo") else "w")
+            self.tree.column(c, width=w, anchor=anchor)
+
+        vsb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._update_selected_kpi())
+        self.tree.bind("<Double-1>", self._on_row_double_click)
+
+        # 5. LOG OPERAZIONI
+        log_card = ctk.CTkFrame(
+            self.screen_results,
+            height=120,
+            corner_radius=12,
+            fg_color=("#ffffff", "#161b22"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        log_card.grid(row=4, column=0, sticky="ew")
+        log_card.pack_propagate(False)
+
+        self.txt_log = ctk.CTkTextbox(log_card, font=ctk.CTkFont(family="Consolas", size=11), wrap="word")
+        self.txt_log.pack(fill="both", expand=True, padx=8, pady=8)
+        self.txt_log.configure(state="disabled")
+
+    def _create_kpi_card(self, parent, col: int, title: str, value: str, text_color) -> ctk.CTkLabel:
+        card = ctk.CTkFrame(
+            parent,
+            corner_radius=10,
+            fg_color=("#ffffff", "#161b22"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        card.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 4, 0 if col == 3 else 4))
+        ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=11), text_color=("#64748b", "#94a3b8")).pack(anchor="w", padx=12, pady=(8, 0))
+        lbl_val = ctk.CTkLabel(card, text=value, font=ctk.CTkFont(size=18, weight="bold"), text_color=text_color)
+        lbl_val.pack(anchor="w", padx=12, pady=(0, 8))
+        return lbl_val
+
+    def _apply_treeview_theme(self):
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        bg = "#161b22" if is_dark else "#ffffff"
+        fg = "#f8fafc" if is_dark else "#0f172a"
+        head_bg = "#21262d" if is_dark else "#f1f5f9"
+        sel_bg = "#004781"
+        style.configure("Treeview", background=bg, foreground=fg, fieldbackground=bg, rowheight=28, font=("Segoe UI", 10))
+        style.configure("Treeview.Heading", background=head_bg, foreground=fg, font=("Segoe UI", 10, "bold"), relief="flat")
+        style.map("Treeview", background=[("selected", sel_bg)], foreground=[("selected", "#ffffff")])
+
+    def _show_screen(self, name: str):
+        self.current_screen = name
+        for s in (self.screen_login, self.screen_progress, self.screen_results):
+            s.grid_forget()
+
+        if name == "login":
+            self.screen_login.grid(row=0, column=0, sticky="nsew")
+            self.btn_header_logout.pack_forget()
+            self.big_spinner.stop()
+        elif name == "progress":
+            self.screen_progress.grid(row=0, column=0, sticky="nsew")
+            self.big_spinner.start()
+        elif name == "results":
+            self.screen_results.grid(row=0, column=0, sticky="nsew")
+            self.btn_header_logout.pack(side="right")
+            self.big_spinner.stop()
+
+    def _set_initial_focus(self):
+        if self.current_screen == "login":
+            if not self.entry_cf.get():
+                self.entry_cf.focus_set()
+            elif not self.entry_password.get():
+                self.entry_password.focus_set()
+            else:
+                self.entry_pin.focus_set()
+
+    def _set_default_dates(self):
+        today = date.today()
+        first_day = today.replace(day=1)
+        self.entry_date_from.delete(0, "end")
+        self.entry_date_from.insert(0, first_day.strftime("%d/%m/%Y"))
+        self.entry_date_to.delete(0, "end")
+        self.entry_date_to.insert(0, today.strftime("%d/%m/%Y"))
+
+    def _set_current_month(self):
+        self._set_default_dates()
+
+    def _step_one_month_back(self):
+        self._shift_month(-1)
+
+    def _step_one_month_forward(self):
+        self._shift_month(1)
+
+    def _shift_month(self, delta: int):
+        try:
+            d_from = datetime.strptime(self.entry_date_from.get().strip(), "%d/%m/%Y").date()
+        except Exception:
+            d_from = date.today().replace(day=1)
+        new_start = (d_from.replace(day=1) + relativedelta(months=delta))
+        new_end = (new_start + relativedelta(months=1) - relativedelta(days=1))
+        self.entry_date_from.delete(0, "end")
+        self.entry_date_from.insert(0, new_start.strftime("%d/%m/%Y"))
+        self.entry_date_to.delete(0, "end")
+        self.entry_date_to.insert(0, new_end.strftime("%d/%m/%Y"))
+
+    def _reload_credentials_from_excel(self):
+        xls_path = self.config.get("credentials_excel_path", "")
+        if xls_path and os.path.exists(xls_path):
+            self._users_list = load_users_from_excel(xls_path)
+        else:
+            self._users_list = []
+
+    def _open_user_selector(self):
+        if not self._users_list:
+            messagebox.showinfo(
+                "Elenco Utenti",
+                "Nessun file Excel credenziali configurato.\nPuoi impostarlo in Impostazioni (⚙).",
+                parent=self,
+            )
+            return
+        UserSelectorDialog(self, self._users_list, self._apply_selected_user)
+
+    def _apply_selected_user(self, user: Dict[str, Any]):
+        self.entry_cf.delete(0, "end")
+        self.entry_cf.insert(0, user.get("cf", ""))
+        self.entry_password.delete(0, "end")
+        self.entry_password.insert(0, user.get("password", ""))
+        self.entry_pin.delete(0, "end")
+        self.entry_pin.insert(0, user.get("pin", ""))
+
+    def _open_settings(self):
+        SettingsDialog(self, self.config, self._on_settings_saved)
+
+    def _on_settings_saved(self, new_cfg: dict):
+        self.config = new_cfg
+        save_config(self.config)
+        ctk.set_appearance_mode(self.config.get("appearance_mode", "Light"))
+        self._apply_treeview_theme()
+        self._reload_credentials_from_excel()
+        self.entry_out_dir.delete(0, "end")
+        self.entry_out_dir.insert(0, self.config.get("output_dir", ""))
+
+    def _browse_folder(self):
+        d = filedialog.askdirectory(initialdir=self.entry_out_dir.get() or str(Path.home()))
+        if d:
+            self.entry_out_dir.delete(0, "end")
+            self.entry_out_dir.insert(0, d)
+            self.config["output_dir"] = d
+            save_config(self.config)
+
+    def _open_output_folder(self):
+        p = Path(self.entry_out_dir.get().strip() or self.config.get("output_dir", ""))
+        p.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "win32":
+            os.startfile(str(p))
+        else:
+            subprocess.Popen(["xdg-open", str(p)])
+
+    def _append_log(self, msg: str, level: str = "info"):
+        def _do():
+            ts = datetime.now().strftime("%H:%M:%S")
+            self.txt_log.configure(state="normal")
+            self.txt_log.insert("end", f"[{ts}] [{level.upper()}] {msg}\n")
+            self.txt_log.see("end")
+            self.txt_log.configure(state="disabled")
+        self.after(0, _do)
+
+    def _update_progress_ui(self, prog: float, text: str):
+        def _do():
+            self.big_progress_bar.set(prog)
+            self.lbl_big_perc.configure(text=f"{int(round(prog * 100))}%")
+            self.lbl_single_line_status.configure(text=text)
+        self.after(0, _do)
+
+    def _ensure_worker(self):
+        if not self.worker or not self.worker.is_alive():
+            self.cancel_event.clear()
+            self.worker = AdeWorker(
+                log_callback=self._append_log,
+                progress_callback=self._update_progress_ui,
+                cancel_event=self.cancel_event,
+                company_select_callback=self._ask_company_from_worker,
+            )
+            self.worker.start()
+
+    def _ask_company_from_worker(self, options: List[Dict[str, str]]) -> str:
+        ev = threading.Event()
+        holder = {"val": options[0]["value"] if options else ""}
+
+        def _show():
+            dlg = CompanySelectorDialog(self, options)
+            self.wait_window(dlg)
+            holder["val"] = dlg.result
+            ev.set()
+
+        self.after(0, _show)
+        ev.wait()
+        return holder["val"]
+
+    def _on_enter_pressed(self, event=None):
+        if self.current_screen == "login" and not self.is_busy:
+            if self.seg_login_mode.get() == "Fisconline/Entratel":
+                self._start_login_process()
+
+    def _start_login_process(self):
+        cf = self.entry_cf.get().strip().upper()
+        pwd = self.entry_password.get()
+        pin = self.entry_pin.get().strip()
+        piva = self.entry_piva.get().strip()
+
+        if not cf or not pwd or not pin:
+            self.lbl_login_error_msg.configure(text="Inserisci Codice Fiscale, Password e PIN per accedere.")
+            self.login_error_box.pack(fill="x", pady=(0, 10))
+            return
+
+        self.login_error_box.pack_forget()
+        self.config["cf"] = cf
+        self.config["password"] = pwd
+        self.config["pin"] = pin
+        self.config["piva"] = piva
+        self.config["save_credentials"] = self.var_save_creds.get()
+        save_config(self.config)
+
+        self._launch_connection_task(use_cns=False, cf=cf, pwd=pwd, pin=pin, piva=piva)
+
+    def _start_login_process_cns(self):
+        self.login_error_box.pack_forget()
+        piva = self.entry_piva.get().strip()
+        self._launch_connection_task(use_cns=True, cf="", pwd="", pin="", piva=piva)
+
+    def _launch_connection_task(self, use_cns: bool, cf: str, pwd: str, pin: str, piva: str):
+        self.is_busy = True
+        self.cancel_event.clear()
+        self._show_screen("progress")
+        self._update_progress_ui(0.02, "Inizializzazione connessione Agenzia delle Entrate...")
+        self._ensure_worker()
+
+        if self.worker.session:
+            self.worker.session.custom_browser_path = self.config.get("custom_browser_path", "")
+
+        df = self.entry_date_from.get().strip()
+        dt = self.entry_date_to.get().strip()
+        tipo = self._current_tipo_fattura
+
+        def _task(sess: AdeFattureSession):
+            sess.custom_browser_path = self.config.get("custom_browser_path", "")
+            return sess.connetti_e_apri_fatture(
+                cf=cf,
+                password=pwd,
+                pin=pin,
+                piva=piva,
+                headless=bool(self.config.get("headless", False)),
+                use_cns=use_cns,
+                tipo_fattura=tipo,
+                date_from=df,
+                date_to=dt,
+            )
+
+        def _on_ok(rows):
+            def _ui():
+                self.is_busy = False
+                if self.worker and self.worker.session:
+                    self.active_piva = self.worker.session.active_piva
+                    self.active_company_name = self.worker.session.company_name
+                comp_txt = self.active_company_name or self.active_piva or cf
+                self.lbl_active_company.configure(text=f"🏢 Utenza Attiva: {comp_txt}")
+                self._populate_invoices(rows or [])
+                self._show_screen("results")
+            self.after(0, _ui)
+
+        def _on_err(err):
+            def _ui():
+                self.is_busy = False
+                if isinstance(err, AdeAuthenticationError):
+                    self.lbl_login_error_msg.configure(text=str(err))
+                    self.login_error_box.pack(fill="x", pady=(0, 10))
+                    self._show_screen("login")
+                elif isinstance(err, BrowserNotFoundError):
+                    messagebox.showerror("Browser non trovato", str(err), parent=self)
+                    self._show_screen("login")
+                elif isinstance(err, InterruptedError):
+                    self._show_screen("login")
+                else:
+                    messagebox.showerror("Errore Connessione AdE", str(err), parent=self)
+                    self._show_screen("login")
+            self.after(0, _ui)
+
+        self.worker.submit(_task, callback=_on_ok, err_callback=_on_err)
+
+    def _on_tipo_fattura_changed(self, label: str):
+        new_tipo = "ricevute" if "ricev" in label.lower() else "emesse"
+        if new_tipo == self._current_tipo_fattura:
+            return
+        self._current_tipo_fattura = new_tipo
+        if self.worker and self.worker.session and self.worker.session.is_alive:
+            self._reload_invoices_period()
+
+    def _reload_invoices_period(self):
+        if self.is_busy or not self.worker or not self.worker.session or not self.worker.session.is_alive:
+            return
+        self.is_busy = True
+        self.cancel_event.clear()
+        self._show_screen("progress")
+        df = self.entry_date_from.get().strip()
+        dt = self.entry_date_to.get().strip()
+        tipo = self._current_tipo_fattura
+
+        def _task(sess: AdeFattureSession):
+            return sess.carica_elenco_fatture(tipo_fattura=tipo, date_from=df, date_to=dt)
+
+        def _on_ok(rows):
+            def _ui():
+                self.is_busy = False
+                self._populate_invoices(rows or [])
+                self._show_screen("results")
+            self.after(0, _ui)
+
+        def _on_err(err):
+            def _ui():
+                self.is_busy = False
+                self._show_screen("results")
+                if not isinstance(err, InterruptedError):
+                    messagebox.showerror("Errore Caricamento Fatture", str(err), parent=self)
+            self.after(0, _ui)
+
+        self.worker.submit(_task, callback=_on_ok, err_callback=_on_err)
+
+    @staticmethod
+    def _parse_euro(val: str) -> float:
+        s = re.sub(r"[^\d,.-]", "", str(val or "")).strip()
+        if not s:
+            return 0.0
+        if "," in s and "." in s:
+            s = s.replace(".", "").replace(",", ".")
+        elif "," in s:
+            s = s.replace(",", ".")
+        try:
+            return float(s)
+        except Exception:
+            return 0.0
+
+    @staticmethod
+    def _fmt_euro(val: float) -> str:
+        return f"€ {val:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+    def _populate_invoices(self, rows: List[Dict[str, Any]]):
+        self._invoices_data = list(rows)
+        self._apply_table_filter()
+
+    def _apply_table_filter(self):
+        q = self.entry_filter.get().strip().lower() if hasattr(self, "entry_filter") else ""
+        if not q:
+            self._filtered_invoices = list(self._invoices_data)
+        else:
+            self._filtered_invoices = [
+                r for r in self._invoices_data
+                if q in str(r.get("numero", "")).lower()
+                or q in str(r.get("controparte_id", "")).lower()
+                or q in str(r.get("id_sdi", "")).lower()
+                or q in str(r.get("tipo_documento", "")).lower()
+            ]
+
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+
+        tot_imp = 0.0
+        tot_iva = 0.0
+        for idx, r in enumerate(self._filtered_invoices):
+            self.tree.insert(
+                "",
+                "end",
+                iid=str(idx),
+                values=(
+                    r.get("tipo_documento", ""),
+                    r.get("numero", ""),
+                    r.get("data_emissione", ""),
+                    r.get("controparte_id", ""),
+                    r.get("imponibile", ""),
+                    r.get("imposta", ""),
+                    r.get("id_sdi", ""),
+                    r.get("stato_consegna", ""),
+                    r.get("bollo", ""),
+                ),
+            )
+            tot_imp += self._parse_euro(r.get("imponibile", ""))
+            tot_iva += self._parse_euro(r.get("imposta", ""))
+
+        self.lbl_kpi_count.configure(text=str(len(self._filtered_invoices)))
+        self.lbl_kpi_imponibile.configure(text=self._fmt_euro(tot_imp))
+        self.lbl_kpi_imposta.configure(text=self._fmt_euro(tot_iva))
+        self._update_selected_kpi()
+
+    def _update_selected_kpi(self):
+        self.lbl_kpi_selected.configure(text=str(len(self.tree.selection())))
+
+    def _select_all_rows(self):
+        self.tree.selection_set(self.tree.get_children())
+        self._update_selected_kpi()
+
+    def _deselect_all_rows(self):
+        self.tree.selection_remove(self.tree.selection())
+        self._update_selected_kpi()
+
+    def _on_row_double_click(self, event=None):
+        sel = self.tree.selection()
+        if sel:
+            self._download_pdfs(selected_only=True)
+
+    def _download_pdfs(self, selected_only: bool):
+        if self.is_busy or not self.worker or not self.worker.session or not self.worker.session.is_alive:
+            return
+
+        if selected_only:
+            sel_ids = self.tree.selection()
+            if not sel_ids:
+                messagebox.showwarning("Nessuna selezione", "Seleziona almeno una fattura dalla tabella.", parent=self)
+                return
+            targets = [self._filtered_invoices[int(iid)] for iid in sel_ids]
+        else:
+            targets = list(self._filtered_invoices)
+            if not targets:
+                messagebox.showwarning("Elenco vuoto", "Non ci sono fatture da scaricare.", parent=self)
+                return
+
+        out_dir = self.entry_out_dir.get().strip() or self.config.get("output_dir", "")
+        sub_comp = bool(self.config.get("subfolder_per_company", True))
+        sub_type = bool(self.config.get("subfolder_per_type", True))
+
+        self.is_busy = True
+        self.cancel_event.clear()
+        self._show_screen("progress")
+
+        def _task(sess: AdeFattureSession):
+            return sess.scarica_pdf_fatture(
+                invoices=targets,
+                base_output_dir=out_dir,
+                subfolder_per_company=sub_comp,
+                subfolder_per_type=sub_type,
+            )
+
+        def _on_ok(res):
+            def _ui():
+                self.is_busy = False
+                self._show_screen("results")
+                dl_cnt = res.get("downloaded", 0)
+                fail_cnt = res.get("failed", 0)
+                dest = res.get("dest_dir", out_dir)
+                msg = f"Scaricati {dl_cnt} PDF su {len(targets)} fatture.\nCartella: {dest}"
+                if fail_cnt > 0:
+                    msg += f"\n\nNon riuscite ({fail_cnt}):\n" + "\n".join(res.get("failed_items", [])[:5])
+                messagebox.showinfo("Scaricamento PDF Completato", msg, parent=self)
+            self.after(0, _ui)
+
+        def _on_err(err):
+            def _ui():
+                self.is_busy = False
+                self._show_screen("results")
+                if not isinstance(err, InterruptedError):
+                    messagebox.showerror("Errore Scaricamento PDF", str(err), parent=self)
+            self.after(0, _ui)
+
+        self.worker.submit(_task, callback=_on_ok, err_callback=_on_err)
+
+    def _stop_process(self):
+        self.cancel_event.set()
+        if self.worker and self.worker.session:
+            self.worker.session.cancel_active_operations()
+
+    def _on_logout(self):
+        if self.worker:
+            try:
+                self.worker.stop()
+            except Exception:
+                pass
+            self.worker = None
+        self._invoices_data = []
+        self._filtered_invoices = []
+        self._show_screen("login")
+
+    def _on_window_close_request(self):
+        if self.worker:
+            try:
+                self.worker.stop()
+            except Exception:
+                pass
+        self.destroy()
+
+
+if __name__ == "__main__":
+    app = UtilitaFattureApp()
+    app.mainloop()

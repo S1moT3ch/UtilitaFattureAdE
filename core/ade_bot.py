@@ -1,0 +1,1244 @@
+import os
+import re
+import sys
+import json
+import time
+import queue
+import base64
+import threading
+import traceback
+from pathlib import Path
+from datetime import datetime, date
+from typing import Optional, List, Dict, Any, Callable
+
+from playwright.sync_api import (
+    sync_playwright,
+    Browser,
+    BrowserContext,
+    Page,
+    Download,
+    TimeoutError as PlaywrightTimeoutError,
+)
+
+from core.browser_manager import (
+    launch_browser_with_fallback,
+    BrowserEngineInfo,
+)
+from core.config import LOG_DIR, log_to_file
+
+
+class AdeAuthenticationError(RuntimeError):
+    """Sollevata quando l'accesso con Fisconline / Entratel viene rifiutato."""
+    pass
+
+
+def sanitize_filename(name: str, max_len: int = 120) -> str:
+    """Rimuove caratteri non validi per i nomi file su Windows."""
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(name or "").strip())
+    cleaned = re.sub(r"_+", "_", cleaned).strip("._ ")
+    if not cleaned:
+        cleaned = "fattura"
+    return cleaned[:max_len]
+
+
+class AdeFattureSession:
+    """
+    Sessione di automazione Playwright per il portale dell'Agenzia delle Entrate (AdE)
+    dedicata alla consultazione e allo scaricamento in PDF delle Fatture Emesse e Ricevute.
+    """
+
+    LOGIN_URL = "https://iampe.agenziaentrate.gov.it/sam/UI/Login?realm=/agenziaentrate"
+    PORTALE_HOME_URL = "https://portale.agenziaentrate.gov.it/PortaleWeb/home"
+    CAMBIA_UTENZA_URL = "https://portale.agenziaentrate.gov.it/PortaleWeb/cambiautenza"
+    ACCESSO_FATTURAZIONE_URL = "https://portale.agenziaentrate.gov.it/PortaleWeb/servizi/accesso/fatturazione"
+    ACCESSO_FATTURAZIONE_ALT_URL = "https://portale.agenziaentrate.gov.it/PortaleWeb/servizi/accessoFatturazione"
+    IVASERVIZI_CONS_HOME_URL = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-web/home"
+    IVASERVIZI_EMESSE_URL = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-web/fatture/emesse"
+    IVASERVIZI_RICEVUTE_URL = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-web/fatture/ricevute"
+
+    def __init__(
+        self,
+        log_callback: Optional[Callable[[str, str], None]] = None,
+        progress_callback: Optional[Callable[[float, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        company_select_callback: Optional[Callable[[List[Dict[str, str]]], str]] = None,
+    ):
+        self.log_callback = log_callback or (lambda msg, lvl: print(f"[{lvl.upper()}] {msg}"))
+        self.progress_callback = progress_callback or (lambda prog, text: None)
+        self.cancel_event = cancel_event or threading.Event()
+        self.company_select_callback = company_select_callback
+
+        self.playwright = None
+        self.browser: Optional[Browser] = None
+        self.browser_engine_info: Optional[BrowserEngineInfo] = None
+        self.custom_browser_path: str = ""
+        self.context: Optional[BrowserContext] = None
+        self.page: Optional[Page] = None
+        self.is_logged_in = False
+        self._cf_logged: str = ""
+        self.active_piva: str = ""
+        self.company_name: str = ""
+        self.tipo_utenza: str = "Incaricato"
+        self._captured_invoices_json: List[Dict[str, Any]] = []
+        self._last_invoices_rows: List[Dict[str, Any]] = []
+
+    def log(self, message: str, level: str = "info"):
+        try:
+            self.log_callback(message, level)
+        except Exception:
+            pass
+        log_to_file(message, level.upper())
+
+    def update_progress(self, progress: float, status_text: str):
+        try:
+            self.progress_callback(max(0.0, min(1.0, float(progress))), status_text)
+        except Exception:
+            pass
+
+    def _check_cancel(self):
+        if self.cancel_event and self.cancel_event.is_set():
+            raise InterruptedError("Operazione interrotta dall'utente.")
+
+    @property
+    def is_alive(self) -> bool:
+        try:
+            return bool(self.browser and self.browser.is_connected() and self.page and not self.page.is_closed())
+        except Exception:
+            return False
+
+    def cancel_active_operations(self):
+        if self.cancel_event:
+            self.cancel_event.set()
+
+    def start_browser(self, headless: bool = False):
+        self._check_cancel()
+        if self.is_alive:
+            return
+
+        self.update_progress(0.05, "Avvio motore browser per Agenzia delle Entrate...")
+        self.log("Inizializzazione browser Playwright...", "info")
+
+        if not self.playwright:
+            self.playwright = sync_playwright().start()
+
+        browser, engine_info = launch_browser_with_fallback(
+            self.playwright,
+            headless=headless,
+            custom_path=self.custom_browser_path,
+            logger=self.log,
+        )
+        self.browser = browser
+        self.browser_engine_info = engine_info
+
+        self.context = self.browser.new_context(
+            accept_downloads=True,
+            viewport={"width": 1440, "height": 900},
+            locale="it-IT",
+        )
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(20000)
+
+        def _on_response(res):
+            try:
+                u = res.url.lower()
+                if "cons-services" in u and res.status == 200:
+                    ct = (res.headers.get("content-type") or "").lower()
+                    if "json" in ct:
+                        data = res.json()
+                        self._try_capture_invoice_api(data, res.url)
+            except Exception:
+                pass
+
+        self.page.on("response", _on_response)
+        self.log(f"Browser avviato ({engine_info.engine_name}).", "success")
+
+    def _try_capture_invoice_api(self, data: Any, url: str):
+        """Cattura eventuali elenchi fatture dalle API REST di cons-services."""
+        try:
+            items = None
+            if isinstance(data, list):
+                items = data
+            elif isinstance(data, dict):
+                for key in ("fatture", "elencoFatture", "items", "dati", "content", "list", "results"):
+                    if isinstance(data.get(key), list):
+                        items = data[key]
+                        break
+            if items and isinstance(items, list) and len(items) > 0 and isinstance(items[0], dict):
+                # Verifica che assomigli a una lista fatture
+                sample_keys = " ".join(k.lower() for k in items[0].keys())
+                if any(tok in sample_keys for tok in ("sdi", "fattura", "documento", "imponibile", "dataemissione")):
+                    self._captured_invoices_json = items
+        except Exception:
+            pass
+
+    def _wait_network_idle(self, timeout: int = 1500):
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=timeout)
+        except Exception:
+            pass
+
+    def _dismiss_modals_and_popups(self):
+        selectors = [
+            "button:has-text('Chiudi')",
+            "button:has-text('Accetta')",
+            "button:has-text('Ho capito')",
+            ".modal button.close",
+            "button[aria-label='Chiudi']",
+            "button[aria-label='Close']",
+        ]
+        for sel in selectors:
+            try:
+                loc = self.page.locator(sel).first
+                if loc.is_visible():
+                    loc.click(timeout=1500)
+                    self.page.wait_for_timeout(250)
+            except Exception:
+                pass
+
+    def _detect_login_error(self) -> Optional[str]:
+        try:
+            err_selectors = [
+                ".alert-danger",
+                ".alert.alert-error",
+                "#error-message",
+                ".error-message",
+                "[role='alert']",
+                ".text-danger",
+            ]
+            for sel in err_selectors:
+                locs = self.page.locator(sel).all()
+                for loc in locs:
+                    if loc.is_visible():
+                        txt = loc.inner_text().strip()
+                        if txt and len(txt) > 4 and "cookie" not in txt.lower():
+                            return txt
+        except Exception:
+            pass
+        return None
+
+    def login(self, cf: str, password: str, pin: str):
+        """Effettua l'accesso su iampe.agenziaentrate.gov.it con credenziali Fisconline / Entratel."""
+        self._check_cancel()
+        self._cf_logged = cf.strip().upper()
+        self.update_progress(0.10, "Caricamento pagina di accesso Agenzia delle Entrate...")
+        self.log(f"Navigazione verso {self.LOGIN_URL}...", "info")
+
+        self.page.goto(self.LOGIN_URL, wait_until="domcontentloaded")
+
+        self.update_progress(0.18, "Selezione accesso Fisconline / Entratel...")
+        self.log("Selezione pannello credenziali Fisconline / Entratel...", "info")
+        tab_fisconline = self.page.locator(
+            '#tab-4, a[role="tab"]:has-text("Fisconline"), a[href="#tab-4"], a[aria-controls="tab-4"], [role="tab"]:has-text("Fisconline")'
+        ).first
+        tab_fisconline.wait_for(state="visible", timeout=15000)
+        tab_fisconline.click()
+
+        self.log("Inserimento credenziali (Codice Fiscale, Password, PIN)...", "info")
+        inp_cf = self.page.locator("#username-fo-ent")
+        inp_cf.wait_for(state="visible", timeout=15000)
+        inp_cf.fill(self._cf_logged)
+        self.page.fill("#password-fo-ent-1", password)
+        self.page.fill("#pin-fo-ent", pin.strip())
+
+        self._check_cancel()
+        self.update_progress(0.28, "Invio credenziali di autenticazione...")
+        btn_accedi = self.page.locator(
+            '#tab-4 button:has-text("Accedi"), form:has(#username-fo-ent) button:has-text("Accedi"), button[type="submit"]:has-text("Accedi")'
+        ).first
+        btn_accedi.wait_for(state="visible", timeout=10000)
+        btn_accedi.click()
+
+        self.update_progress(0.36, "Verifica autenticazione e accesso ad Area Riservata...")
+        t_start = time.time()
+        while time.time() - t_start < 30.0:
+            self._check_cancel()
+            if self.page.is_closed():
+                raise InterruptedError("La finestra del browser è stata chiusa.")
+
+            curr_url = self.page.url
+            if "PortaleWeb/home" in curr_url or "portale.agenziaentrate.gov.it" in curr_url or "ivaservizi" in curr_url:
+                self.is_logged_in = True
+                self.log("Autenticazione Fisconline completata con successo!", "success")
+                return
+
+            err_msg = self._detect_login_error()
+            if err_msg:
+                self.log(f"Autenticazione rifiutata da Agenzia delle Entrate: {err_msg}", "error")
+                raise AdeAuthenticationError(f"Parametri di accesso non corretti:\n{err_msg}")
+
+            self.page.wait_for_timeout(200)
+
+        if "iampe.agenziaentrate.gov.it" in self.page.url.lower():
+            err_msg = self._detect_login_error()
+            if err_msg:
+                raise AdeAuthenticationError(err_msg)
+            raise AdeAuthenticationError(
+                "Accesso non riuscito: verifica che Codice Fiscale, Password e PIN Fisconline siano corretti."
+            )
+
+        raise RuntimeError("Timeout durante il login AdE. Verifica la connessione di rete e le credenziali.")
+
+    def login_cns(self, timeout: float = 120.0):
+        """Effettua l'accesso tramite Smart Card / CNS."""
+        self._check_cancel()
+        self.update_progress(0.10, "Caricamento pagina di accesso CNS Agenzia delle Entrate...")
+        self.log(f"Navigazione verso {self.LOGIN_URL} (modalità CNS)...", "info")
+        self.page.goto(self.LOGIN_URL, wait_until="domcontentloaded")
+
+        tab_cns = self.page.locator(
+            '#tab-3, a[role="tab"]:has-text("CNS"), a[href="#tab-3"], [role="tab"]:has-text("CNS")'
+        ).first
+        tab_cns.wait_for(state="visible", timeout=15000)
+        tab_cns.click()
+        self.page.wait_for_timeout(500)
+
+        btn_cns = self.page.locator(
+            '#tab-3 button:has-text("Accedi"), #tab-3 a:has-text("Accedi"), button:has-text("Entra con CNS")'
+        ).first
+        if btn_cns.is_visible():
+            self.update_progress(0.25, "In attesa di autenticazione Smart Card / PIN CNS...")
+            btn_cns.click()
+
+        t_start = time.time()
+        while time.time() - t_start < timeout:
+            self._check_cancel()
+            if self.page.is_closed():
+                raise InterruptedError("La finestra del browser è stata chiusa.")
+            curr_url = self.page.url
+            if "PortaleWeb/home" in curr_url or "portale.agenziaentrate.gov.it" in curr_url or "ivaservizi" in curr_url:
+                self.is_logged_in = True
+                self.log("Autenticazione CNS completata con successo!", "success")
+                return
+            self.page.wait_for_timeout(300)
+
+        raise AdeAuthenticationError("Timeout durante l'autenticazione CNS.")
+
+    def seleziona_utenza_lavoro(self, piva: Optional[str] = "", tipo_utenza: str = "Incaricato") -> str:
+        """
+        Imposta l'utenza di lavoro sull'azienda target (Incaricato per P.IVA o Utenza diretta).
+        Restituisce la P.IVA/CF azienda effettivamente impostata.
+        """
+        self._check_cancel()
+        piva_clean = (piva or "").strip()
+
+        self.update_progress(0.45, "Verifica profilo utenza (Incaricato vs Utenza diretta)...")
+        self.log("Verifica profilo utenza di lavoro...", "info")
+
+        try:
+            body_text = self.page.inner_text("body")
+            match_piva = re.search(r"operando per conto di[^\d]*(\d{11})", body_text, re.IGNORECASE)
+            if match_piva:
+                detected = match_piva.group(1)
+                if not piva_clean or piva_clean == detected:
+                    piva_clean = detected
+                    self.active_piva = piva_clean
+                    self.tipo_utenza = "Incaricato"
+                    self.log(f"Utenza di lavoro incaricata già attiva per {piva_clean}.", "success")
+                    return piva_clean
+        except Exception:
+            pass
+
+        self.log("Verifica ruoli / incarichi su 'Cambia utenza di lavoro'...", "info")
+        try:
+            self.page.goto(self.CAMBIA_UTENZA_URL, wait_until="domcontentloaded", timeout=15000)
+            self.page.wait_for_timeout(1200)
+        except Exception as e:
+            self.log(f"Accesso rapido a cambiautenza: {e}", "debug")
+
+        curr_url = self.page.url.lower()
+        if "cambiautenza" not in curr_url:
+            self.log("Nessuna schermata cambiautenza: utenza diretta rilevata.", "info")
+            self.tipo_utenza = "Me stesso"
+            self.active_piva = piva_clean or self._cf_logged
+            return self.active_piva
+
+        radio_incaricato = self.page.locator(
+            "label:has-text('Incaricato'), input[type='radio'][value*='incaricato'], input[type='radio'][id*='incaricato'], [role='radio']:has-text('Incaricato')"
+        ).first
+
+        has_incaricato = False
+        try:
+            if radio_incaricato.is_visible() or radio_incaricato.count() > 0:
+                has_incaricato = True
+            else:
+                radio_incaricato.wait_for(state="visible", timeout=3500)
+                has_incaricato = True
+        except Exception:
+            has_incaricato = radio_incaricato.count() > 0
+
+        if has_incaricato:
+            self.tipo_utenza = "Incaricato"
+            try:
+                radio_incaricato.click()
+                self.page.wait_for_timeout(700)
+            except Exception:
+                pass
+        else:
+            select_present = self.page.locator("select").first
+            if select_present.count() == 0:
+                self.log("Account identificato come UTENZA DIRETTA (Me stesso).", "info")
+                self.tipo_utenza = "Me stesso"
+                self.active_piva = piva_clean or self._cf_logged
+                return self.active_piva
+
+        select_elem = self.page.locator("select").first
+        try:
+            select_elem.wait_for(state="visible", timeout=5000)
+        except Exception:
+            return piva_clean or self._cf_logged
+
+        options = select_elem.locator("option").all()
+        delegated_options = []
+        for opt in options:
+            val = (opt.get_attribute("value") or "").strip()
+            txt = opt.inner_text().strip()
+            cand = val or txt
+            if cand and not any(ign in cand.lower() for ign in ["seleziona", "scegli", "---"]):
+                num_match = re.search(r"\b\d{11}\b", cand)
+                if num_match or (cand != self._cf_logged and self._cf_logged not in cand):
+                    piva_num = num_match.group(0) if num_match else cand
+                    delegated_options.append({"value": val, "text": txt, "piva": piva_num})
+
+        if not delegated_options:
+            self.tipo_utenza = "Me stesso"
+            self.active_piva = self._cf_logged
+            try:
+                self.page.goto(self.PORTALE_HOME_URL, wait_until="domcontentloaded", timeout=12000)
+            except Exception:
+                pass
+            return self.active_piva
+
+        chosen_item = None
+        if piva_clean and re.fullmatch(r"\d{11}", piva_clean):
+            for item in delegated_options:
+                if piva_clean == item["piva"] or piva_clean in item["value"] or piva_clean in item["text"]:
+                    chosen_item = item
+                    break
+
+        if not chosen_item:
+            if len(delegated_options) == 1:
+                chosen_item = delegated_options[0]
+            elif self.company_select_callback:
+                chosen_val = self.company_select_callback(delegated_options)
+                for item in delegated_options:
+                    if item["value"] == chosen_val or item["piva"] == chosen_val or item["text"] == chosen_val:
+                        chosen_item = item
+                        break
+            if not chosen_item:
+                chosen_item = delegated_options[0]
+
+        select_elem.select_option(value=chosen_item["value"])
+        select_elem.dispatch_event("change")
+        piva_clean = chosen_item["piva"]
+        self.active_piva = piva_clean
+        self.company_name = chosen_item["text"]
+        self.tipo_utenza = "Incaricato"
+        self.log(f"Azienda di lavoro impostata: {piva_clean} ({chosen_item['text']})", "success")
+
+        btn_conferma = self.page.locator("button:has-text('Conferma'), input[type='submit'][value*='Conferma']").first
+        if btn_conferma.is_visible():
+            btn_conferma.click()
+            try:
+                self.page.wait_for_url(lambda u: "home" in u, timeout=12000)
+            except Exception:
+                pass
+        self._dismiss_modals_and_popups()
+        return piva_clean
+
+    def apri_sezione_fatture_e_corrispettivi(self, piva: str = "", tipo_utenza: str = "Incaricato"):
+        """
+        Segue esattamente il flusso mostrato nel portale AdE:
+        1. Fatturazione elettronica (/PortaleWeb/servizi/accesso/fatturazione)
+        2. Click su 'Accedi' nella scheda 'Fatture e corrispettivi'
+        3. Eventuale Wizard IvaServizi
+        4. Click su 'Fatture elettroniche e altri dati IVA' sotto 'Consultazione'
+        """
+        self._check_cancel()
+        piva_target = (piva or self.active_piva or "").strip()
+        self.update_progress(0.55, "Accesso a 'Fatturazione elettronica' -> 'Fatture e corrispettivi'...")
+        self.log("Apertura sezione Fatturazione Elettronica...", "info")
+
+        self.page.goto(self.ACCESSO_FATTURAZIONE_ALT_URL, wait_until="domcontentloaded")
+        self._dismiss_modals_and_popups()
+        self.page.wait_for_timeout(1500)
+
+        # Se il portale ha reindirizzato alla home, clicca su 'Fatturazione elettronica' come nel portale web
+        if "fatturazione" not in self.page.url.lower():
+            try:
+                link_fe = self.page.locator("a:has-text('Fatturazione elettronica'), div:has-text('Fatturazione elettronica') >> xpath=ancestor-or-self::a[1]").first
+                if link_fe.is_visible():
+                    link_fe.click()
+                    self.page.wait_for_timeout(1500)
+            except Exception:
+                pass
+        if "fatturazione" not in self.page.url.lower():
+            self.page.goto(self.ACCESSO_FATTURAZIONE_URL, wait_until="domcontentloaded")
+            self.page.wait_for_timeout(1500)
+
+        # Seleziona la card 'Fatture e corrispettivi' (escludendo 'Le tue fatture' B2C)
+        card_fc = self.page.locator(
+            "div.card, [data-testid='card-container'], div[class*='card']"
+        ).filter(has=self.page.locator("h2, h3, h4, [data-testid='card-title']", has_text=re.compile(r"corrispettivi", re.IGNORECASE))).first
+
+        btn_accedi_fe = None
+        if card_fc.count() > 0:
+            cand = card_fc.locator("button:has-text('Accedi'), a:has-text('Accedi'), button[type='submit']").first
+            if cand.count() > 0:
+                btn_accedi_fe = cand
+
+        if not btn_accedi_fe or btn_accedi_fe.count() == 0:
+            all_btns = self.page.locator("button:has-text('Accedi'), a:has-text('Accedi')").all()
+            for b in all_btns:
+                txt_c = b.evaluate("el => el.closest('.card, div') ? el.closest('.card, div').innerText : ''")
+                if "le tue fatture" not in txt_c.lower() and ("corrispettivi" in txt_c.lower() or "partita iva" in txt_c.lower()):
+                    btn_accedi_fe = b
+                    break
+            if not btn_accedi_fe and all_btns:
+                btn_accedi_fe = all_btns[-1]
+
+        if not btn_accedi_fe or btn_accedi_fe.count() == 0:
+            btn_accedi_fe = self.page.locator("button:has-text('Accedi'), a:has-text('Accedi')").first
+
+        btn_accedi_fe.wait_for(state="visible", timeout=20000)
+        self.log("Click su 'Accedi' (Fatture e corrispettivi)...", "info")
+        try:
+            btn_accedi_fe.click()
+        except Exception:
+            btn_accedi_fe.click(force=True)
+
+        # Attendi apertura di IvaServizi (con retry click ogni 5s per idratazione React)
+        t_start = time.time()
+        last_retry = time.time()
+        reached = False
+        while time.time() - t_start < 40.0:
+            self._check_cancel()
+            for p in self.context.pages:
+                try:
+                    u = p.url.lower()
+                    if ("ivaservizi" in u or "cons-web" in u) and "fattureweb" not in u:
+                        self.page = p
+                        self.page.bring_to_front()
+                        reached = True
+                        break
+                except Exception:
+                    pass
+            if reached:
+                break
+            if time.time() - last_retry >= 5.0:
+                last_retry = time.time()
+                try:
+                    if btn_accedi_fe.is_visible():
+                        btn_accedi_fe.click(force=True)
+                except Exception:
+                    pass
+            time.sleep(0.4)
+
+        if not reached:
+            raise RuntimeError("Impossibile raggiungere il portale IvaServizi.")
+
+        try:
+            self.page.wait_for_load_state("domcontentloaded", timeout=10000)
+        except Exception:
+            pass
+        self.page.wait_for_timeout(1200)
+
+        # Gestione eventuale Wizard utenza di lavoro su IvaServizi
+        self._handle_ivaservizi_wizard(piva_target, tipo_utenza)
+
+        # Rileva Partita IVA attiva dalla testata di IvaServizi se disponibile
+        try:
+            body_txt = self.page.inner_text("body")
+            m_piva = re.search(r"Partita\s*IVA\s*(\d{11})|Per conto di:\s*(\d{11})", body_txt, re.IGNORECASE)
+            if m_piva:
+                det = m_piva.group(1) or m_piva.group(2)
+                if det:
+                    self.active_piva = det
+        except Exception:
+            pass
+
+        # Se siamo sulla home di IvaServizi (/ser/istradamento/#/web/home), clicca su 'Fatture elettroniche e altri dati IVA'
+        self.update_progress(0.75, "Accesso a 'Fatture elettroniche e altri dati IVA'...")
+        if "cons-web" not in self.page.url.lower():
+            link_cons = self.page.locator(
+                "a:has-text('Fatture elettroniche e altri dati IVA'), button:has-text('Fatture elettroniche e altri dati IVA')"
+            ).first
+            try:
+                link_cons.wait_for(state="visible", timeout=15000)
+                link_cons.scroll_into_view_if_needed()
+                self.log("Click su 'Fatture elettroniche e altri dati IVA'...", "info")
+                link_cons.click()
+            except Exception:
+                self.log("Navigazione diretta a cons-web/home...", "info")
+                self.page.goto(self.IVASERVIZI_CONS_HOME_URL, wait_until="domcontentloaded", timeout=20000)
+
+            t_cons = time.time()
+            while time.time() - t_cons < 25.0:
+                self._check_cancel()
+                if "cons-web" in self.page.url.lower():
+                    break
+                time.sleep(0.3)
+
+        self._wait_network_idle(2000)
+        self.page.wait_for_timeout(800)
+        self.log("Accesso a 'Fatture elettroniche e altri dati IVA' completato.", "success")
+
+    def _handle_ivaservizi_wizard(self, piva_target: str, tipo_utenza: str):
+        """Gestisce l'eventuale wizard di configurazione utenza su IvaServizi."""
+        curr_url = self.page.url.lower()
+        is_wizard = (
+            "wizard" in curr_url
+            or self.page.locator("text='Configura l\\'utenza di lavoro'").is_visible()
+            or self.page.locator("#tipoutenza-0, #tipoutenza-1, input[name='tipoutenza']").is_visible()
+        )
+        if not is_wizard:
+            return
+
+        self.log("Rilevato Wizard configurazione utenza su IvaServizi...", "info")
+        self.update_progress(0.65, "Configurazione utenza di lavoro su IvaServizi...")
+
+        effettivo_tipo = getattr(self, "tipo_utenza", tipo_utenza)
+        is_incaricato = effettivo_tipo.lower() == "incaricato"
+
+        try:
+            if is_incaricato:
+                radio = self.page.locator("#tipoutenza-1, input[name='tipoutenza'][value='incaricato']").first
+                if radio.count() > 0:
+                    radio.check(force=True)
+                else:
+                    self.page.locator("label:has-text('Incaricato')").first.click()
+            else:
+                radio = self.page.locator("#tipoutenza-0, input[name='tipoutenza'][value='meStesso']").first
+                if radio.count() > 0:
+                    radio.check(force=True)
+                else:
+                    self.page.locator("label:has-text('Me stesso')").first.click()
+
+            btn_proc = self.page.locator("button:has-text('Procedi'):visible, button[type='submit']:visible").first
+            if btn_proc.is_visible():
+                btn_proc.click()
+                self.page.wait_for_timeout(800)
+        except Exception as e:
+            self.log(f"Avviso step 1 wizard: {e}", "debug")
+
+        # Step 2: eventuale scelta P.IVA
+        try:
+            select_elem = self.page.locator("select").first
+            if select_elem.is_visible():
+                options = select_elem.locator("option").all()
+                valid = []
+                for opt in options:
+                    val = (opt.get_attribute("value") or "").strip()
+                    txt = opt.inner_text().strip()
+                    cand = val or txt
+                    if cand and not any(ign in cand.lower() for ign in ["scegli", "seleziona", "---"]):
+                        m = re.search(r"\b\d{11}\b", cand)
+                        valid.append({"value": val or cand, "text": txt or cand, "piva": m.group(0) if m else cand})
+
+                chosen = None
+                if piva_target:
+                    for item in valid:
+                        if piva_target in item["piva"] or piva_target in item["text"]:
+                            chosen = item
+                            break
+                if not chosen and len(valid) > 1 and self.company_select_callback:
+                    c_val = self.company_select_callback(valid)
+                    for item in valid:
+                        if c_val in (item["value"], item["piva"], item["text"]):
+                            chosen = item
+                            break
+                if not chosen and valid:
+                    chosen = valid[0]
+
+                if chosen:
+                    select_elem.select_option(value=chosen["value"])
+                    select_elem.dispatch_event("change")
+                    self.active_piva = chosen["piva"]
+                    self.page.wait_for_timeout(400)
+
+                btn_proc2 = self.page.locator("button:has-text('Procedi'):visible").first
+                if btn_proc2.is_visible():
+                    btn_proc2.click()
+                    self.page.wait_for_timeout(800)
+        except Exception:
+            pass
+
+        # Step 3: Conferma
+        try:
+            btn_conf = self.page.locator("button:has-text('Conferma'):visible, a:has-text('Conferma'):visible").first
+            btn_conf.wait_for(state="visible", timeout=10000)
+            btn_conf.click()
+            t_w = time.time()
+            while time.time() - t_w < 20.0:
+                if "wizard" not in self.page.url.lower():
+                    break
+                time.sleep(0.4)
+        except Exception:
+            pass
+
+    def connetti_e_apri_fatture(
+        self,
+        cf: str = "",
+        password: str = "",
+        pin: str = "",
+        piva: str = "",
+        tipo_utenza: str = "Incaricato",
+        headless: bool = False,
+        use_cns: bool = False,
+        tipo_fattura: str = "emesse",
+        date_from: str = "",
+        date_to: str = "",
+    ) -> List[Dict[str, Any]]:
+        """
+        Esegue l'intero flusso: avvio browser -> login -> selezione utenza -> IvaServizi ->
+        Fatture elettroniche -> Elenco Emesse/Ricevute -> Filtro periodo -> Estrazione righe.
+        """
+        self.start_browser(headless=headless)
+        if use_cns:
+            self.login_cns()
+        else:
+            self.login(cf, password, pin)
+
+        piva_eff = self.seleziona_utenza_lavoro(piva, tipo_utenza)
+        self.apri_sezione_fatture_e_corrispettivi(piva_eff, tipo_utenza)
+        return self.carica_elenco_fatture(tipo_fattura=tipo_fattura, date_from=date_from, date_to=date_to)
+
+    def carica_elenco_fatture(
+        self,
+        tipo_fattura: str = "emesse",
+        date_from: str = "",
+        date_to: str = "",
+    ) -> List[Dict[str, Any]]:
+        """
+        Naviga su 'Le tue fatture emesse' o 'Le tue fatture ricevute', applica il filtro periodo
+        e restituisce la lista delle fatture individuate.
+        """
+        self._check_cancel()
+        if not self.is_alive:
+            raise RuntimeError("Sessione browser non attiva. Effettua nuovamente l'accesso.")
+
+        tipo_clean = "ricevute" if "ricev" in (tipo_fattura or "").lower() else "emesse"
+        label_tipo = "Fatture Ricevute" if tipo_clean == "ricevute" else "Fatture Emesse"
+        link_text = "Le tue fatture ricevute" if tipo_clean == "ricevute" else "Le tue fatture emesse"
+        target_url = self.IVASERVIZI_RICEVUTE_URL if tipo_clean == "ricevute" else self.IVASERVIZI_EMESSE_URL
+
+        self.update_progress(0.82, f"Apertura elenco '{label_tipo}'...")
+        self.log(f"Navigazione verso '{link_text}'...", "info")
+        self._captured_invoices_json = []
+
+        # Se siamo sulla home di cons-web, clicca il link visibile; altrimenti naviga direttamente
+        if f"/fatture/{tipo_clean}" not in self.page.url.lower():
+            link_loc = self.page.locator(f"a:has-text('{link_text}'):visible").first
+            if link_loc.count() > 0 and link_loc.is_visible():
+                link_loc.click()
+            else:
+                self.page.goto(target_url, wait_until="domcontentloaded", timeout=20000)
+
+        # Attendi caricamento form di ricerca o tabella
+        self.page.wait_for_timeout(1200)
+        self._wait_network_idle(2500)
+
+        # Applica filtro date (e avvia la ricerca sul portale)
+        if date_from and date_to:
+            self._applica_filtro_periodo(date_from, date_to)
+        else:
+            # Se non sono state passate date, clicca comunque 'Cerca' se siamo sul form di ricerca
+            try:
+                btn_cerca = self.page.locator("button:has-text('Cerca'):visible").first
+                if btn_cerca.is_visible():
+                    btn_cerca.click()
+                    self.page.wait_for_timeout(1200)
+                    self._wait_network_idle(2500)
+            except Exception:
+                pass
+
+        self.update_progress(0.92, f"Lettura elenco {label_tipo}...")
+        rows = self._estrai_righe_fatture_tabella(tipo_clean)
+        self._last_invoices_rows = rows
+        self.update_progress(1.0, f"Trovate {len(rows)} {label_tipo.lower()}.")
+        self.log(f"Caricate {len(rows)} {label_tipo.lower()} per il periodo richiesto.", "success")
+        return rows
+
+    def _applica_filtro_periodo(self, date_from: str, date_to: str):
+        """Compila i campi Dal/Al nella pagina Fatture Emesse/Ricevute e avvia la ricerca."""
+        df = date_from.strip()
+        dt = date_to.strip()
+        self.log(f"Applicazione filtro periodo: {df} — {dt}...", "info")
+
+        # Alcune viste cons-web hanno un pulsante "Cambia periodo" / "Filtra" per aprire i campi data
+        for toggle_sel in [
+            "button:has-text('Cambia periodo')",
+            "button:has-text('Filtra')",
+            "a:has-text('Cambia periodo')",
+            "button:has-text('Modifica ricerca')",
+        ]:
+            try:
+                btn = self.page.locator(toggle_sel).first
+                if btn.is_visible():
+                    btn.click()
+                    self.page.wait_for_timeout(500)
+                    break
+            except Exception:
+                pass
+
+        def _to_iso(d_str: str) -> str:
+            parts = d_str.replace("-", "/").split("/")
+            if len(parts) == 3 and len(parts[2]) == 4:
+                return f"{parts[2]}-{parts[1].zfill(2)}-{parts[0].zfill(2)}"
+            return d_str
+
+        iso_df = _to_iso(df)
+        iso_dt = _to_iso(dt)
+        filled = False
+
+        # Cerca input data visibili (#dal e #al su desktop, oppure #dal-mobile / #al-mobile)
+        for sel_from, sel_to in [
+            ("#dal:visible", "#al:visible"),
+            ("#dal-mobile:visible", "#al-mobile:visible"),
+            ("input[name='dal']:visible", "input[name='al']:visible"),
+            ("input[type='date']:visible >> nth=0", "input[type='date']:visible >> nth=1"),
+        ]:
+            try:
+                inp_f = self.page.locator(sel_from).first
+                inp_t = self.page.locator(sel_to).first
+                if inp_f.is_visible() and inp_t.is_visible():
+                    t_f = (inp_f.get_attribute("type") or "").lower()
+                    t_t = (inp_t.get_attribute("type") or "").lower()
+                    inp_f.fill(iso_df if t_f == "date" else df)
+                    inp_t.fill(iso_dt if t_t == "date" else dt)
+                    inp_f.dispatch_event("input")
+                    inp_t.dispatch_event("input")
+                    inp_f.dispatch_event("change")
+                    inp_t.dispatch_event("change")
+                    filled = True
+                    break
+            except Exception:
+                pass
+
+        if filled:
+            for btn_sel in [
+                "button:has-text('Cerca'):visible",
+                "button:has-text('Applica'):visible",
+                "button:has-text('Filtra'):visible",
+                "button[type='submit']:visible",
+            ]:
+                try:
+                    b = self.page.locator(btn_sel).first
+                    if b.is_visible() and b.is_enabled():
+                        self._captured_invoices_json = []
+                        b.click()
+                        self.page.wait_for_timeout(1500)
+                        self._wait_network_idle(3000)
+                        break
+                except Exception:
+                    pass
+        else:
+            self.log("Campi filtro periodo non trovati: utilizzo il periodo predefinito mostrato dal portale.", "warning")
+
+    def _estrai_righe_fatture_tabella(self, tipo_clean: str) -> List[Dict[str, Any]]:
+        """Estrae le righe dalla tabella DOM delle fatture (supportando eventuale paginazione)."""
+        tipo_label = "Ricevuta" if tipo_clean == "ricevute" else "Emessa"
+        all_rows: List[Dict[str, Any]] = []
+
+        # Prova prima a impostare "elementi per pagina" al massimo se esiste un selettore
+        try:
+            page_size_sel = self.page.locator("select[aria-label*='pagina' i], select[id*='pageSize' i], select[name*='pageSize' i]").first
+            if page_size_sel.is_visible():
+                opts = page_size_sel.locator("option").all()
+                if opts:
+                    last_val = opts[-1].get_attribute("value") or opts[-1].inner_text().strip()
+                    page_size_sel.select_option(value=last_val)
+                    self.page.wait_for_timeout(1000)
+                    self._wait_network_idle(2000)
+        except Exception:
+            pass
+
+        page_num = 1
+        while True:
+            self._check_cancel()
+            try:
+                self.page.locator("table tbody tr").first.wait_for(state="visible", timeout=6000)
+            except Exception:
+                break
+
+            dom_rows = self.page.evaluate("""() => {
+                const trs = Array.from(document.querySelectorAll('table tbody tr'));
+                return trs.map((tr, idx) => {
+                    const tds = Array.from(tr.querySelectorAll('td')).map(td => td.innerText.replace(/\\s+/g, ' ').trim());
+                    const link = tr.querySelector('a[href*="dettaglio"], button[title*="Dettaglio" i], a[title*="Dettaglio" i], button, a');
+                    const href = link && link.getAttribute('href') ? link.getAttribute('href') : '';
+                    return { idx, tds, href };
+                });
+            }""")
+
+            for item in dom_rows:
+                tds = item.get("tds") or []
+                if not tds or len(tds) < 5:
+                    continue
+                # Struttura tabella AdE vista nel video:
+                # 0: Tipo fattura / Tipo documento
+                # 1: Numero fattura / Documento
+                # 2: Data emissione
+                # 3: Identificativo fornitore / cliente
+                # 4: Imponibile / Importo
+                # 5: Imposta
+                # 6: SdI / File
+                # 7: Fatture consegnate o data ricezione
+                # 8: Bollo virtuale
+                row_dict = {
+                    "tipo_fattura": tipo_label,
+                    "tipo_documento": tds[0] if len(tds) > 0 else "",
+                    "numero": tds[1] if len(tds) > 1 else "",
+                    "data_emissione": tds[2] if len(tds) > 2 else "",
+                    "controparte_id": tds[3] if len(tds) > 3 else "",
+                    "imponibile": tds[4] if len(tds) > 4 else "",
+                    "imposta": tds[5] if len(tds) > 5 else "",
+                    "id_sdi": tds[6] if len(tds) > 6 else "",
+                    "stato_consegna": tds[7] if len(tds) > 7 else "",
+                    "bollo": tds[8] if len(tds) > 8 else "",
+                    "dettaglio_href": item.get("href") or "",
+                    "dom_row_idx": item.get("idx", 0),
+                    "page_num": page_num,
+                }
+                all_rows.append(row_dict)
+
+            # Verifica presenza pulsante pagina successiva
+            next_clicked = False
+            for next_sel in [
+                "a[aria-label='Successiva']:not(.disabled)",
+                "button[aria-label='Successiva']:not([disabled])",
+                "li.page-item:not(.disabled) a:has-text('›')",
+                "li.page-item:not(.disabled) a:has-text('Successiva')",
+                "button:has-text('Avanti'):not([disabled])",
+            ]:
+                try:
+                    nxt = self.page.locator(next_sel).first
+                    if nxt.is_visible() and nxt.is_enabled():
+                        nxt.click()
+                        self.page.wait_for_timeout(1000)
+                        self._wait_network_idle(2000)
+                        page_num += 1
+                        next_clicked = True
+                        break
+                except Exception:
+                    pass
+            if not next_clicked:
+                break
+
+        return all_rows
+
+    def _save_page_as_pdf(self, target_page: Page, dest_pdf: Path):
+        """
+        Salva la pagina HTML corrente in formato PDF A4 ad alta fedeltà.
+        Usa CDP Page.printToPDF (funziona sia in headless che in modalità visibile!).
+        """
+        dest_pdf.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            cdp = target_page.context.new_cdp_session(target_page)
+            res = cdp.send(
+                "Page.printToPDF",
+                {
+                    "printBackground": True,
+                    "preferCSSPageSize": True,
+                    "paperWidth": 8.27,   # A4 width inches
+                    "paperHeight": 11.69, # A4 height inches
+                    "marginTop": 0.4,
+                    "marginBottom": 0.4,
+                    "marginLeft": 0.4,
+                    "marginRight": 0.4,
+                },
+            )
+            pdf_bytes = base64.b64decode(res["data"])
+            with open(dest_pdf, "wb") as f:
+                f.write(pdf_bytes)
+            try:
+                cdp.detach()
+            except Exception:
+                pass
+            return
+        except Exception as cdp_err:
+            self.log(f"Fallback page.pdf dopo avviso CDP: {cdp_err}", "debug")
+            target_page.pdf(path=str(dest_pdf), format="A4", print_background=True)
+
+    def scarica_pdf_fatture(
+        self,
+        invoices: List[Dict[str, Any]],
+        base_output_dir: str,
+        subfolder_per_company: bool = True,
+        subfolder_per_type: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Per ciascuna fattura selezionata:
+        1. Apre il dettaglio fattura (/cons/cons-web/fatture/dettaglio/...)
+        2. Clicca su 'Visualizza file fattura' (o gestisce eventuale download PDF diretto)
+        3. Salva il PDF nella cartella di destinazione
+        """
+        self._check_cancel()
+        if not self.is_alive:
+            raise RuntimeError("Sessione browser non attiva.")
+
+        total = len(invoices)
+        if total == 0:
+            return {"downloaded": 0, "failed": 0, "files": [], "dest_dir": base_output_dir}
+
+        out_root = Path(base_output_dir)
+        if subfolder_per_company and self.active_piva:
+            comp_label = sanitize_filename(self.company_name or self.active_piva, 60)
+            out_root = out_root / comp_label
+
+        out_root.mkdir(parents=True, exist_ok=True)
+        downloaded_files: List[str] = []
+        failed_items: List[str] = []
+
+        for idx, inv in enumerate(invoices):
+            self._check_cancel()
+            num = inv.get("numero") or f"doc_{idx+1}"
+            dt_em = inv.get("data_emissione") or ""
+            id_sdi = inv.get("id_sdi") or ""
+            tipo_f = inv.get("tipo_fattura") or "Emessa"
+
+            self.update_progress(
+                idx / total,
+                f"Scaricamento PDF ({idx + 1}/{total}): Fattura n. {num} del {dt_em}...",
+            )
+            self.log(f"[{idx + 1}/{total}] Elaborazione fattura {tipo_f} n. {num} del {dt_em} (SdI: {id_sdi})...", "info")
+
+            dest_dir = out_root / (f"Fatture_{tipo_f}" if subfolder_per_type else "")
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            pdf_name = sanitize_filename(f"Fattura_{tipo_f}_{num}_{dt_em}_{id_sdi}") + ".pdf"
+            dest_pdf = dest_dir / pdf_name
+
+            try:
+                self._apri_dettaglio_e_salva_pdf(inv, dest_pdf)
+                downloaded_files.append(str(dest_pdf))
+                self.log(f"PDF salvato: {dest_pdf.name}", "success")
+            except InterruptedError:
+                raise
+            except Exception as e:
+                failed_items.append(f"n. {num} ({dt_em}): {e}")
+                self.log(f"Errore scaricamento PDF fattura n. {num}: {e}", "error")
+
+        self.update_progress(1.0, f"Completato: {len(downloaded_files)} PDF scaricati su {total}.")
+        return {
+            "downloaded": len(downloaded_files),
+            "failed": len(failed_items),
+            "failed_items": failed_items,
+            "files": downloaded_files,
+            "dest_dir": str(out_root),
+        }
+
+    def _apri_dettaglio_e_salva_pdf(self, inv: Dict[str, Any], dest_pdf: Path):
+        """Apre la scheda dettaglio della singola fattura e salva il PDF tramite 'Visualizza file fattura'."""
+        tipo_clean = "ricevute" if "ricev" in (inv.get("tipo_fattura") or "").lower() else "emesse"
+        list_url = self.IVASERVIZI_RICEVUTE_URL if tipo_clean == "ricevute" else self.IVASERVIZI_EMESSE_URL
+
+        href = (inv.get("dettaglio_href") or "").strip()
+        id_sdi = (inv.get("id_sdi") or "").strip()
+
+        # 1. Vai al dettaglio fattura
+        if href and ("dettaglio" in href.lower() or "/fatture/emesse/" in href.lower() or "/fatture/ricevute/" in href.lower()):
+            full_url = href if href.startswith("http") else f"https://ivaservizi.agenziaentrate.gov.it{href}"
+            self.page.goto(full_url, wait_until="domcontentloaded", timeout=20000)
+        else:
+            if f"/fatture/{tipo_clean}" not in self.page.url.lower():
+                self.page.goto(list_url, wait_until="domcontentloaded", timeout=20000)
+                self._wait_network_idle(2000)
+
+            # Cerca la riga per id_sdi o numero fattura e clicca sull'icona dettaglio
+            clicked = False
+            if id_sdi:
+                row_loc = self.page.locator("table tbody tr").filter(has_text=id_sdi).first
+                if row_loc.count() > 0:
+                    btn = row_loc.locator("a, button").last
+                    btn.click()
+                    clicked = True
+
+            if not clicked:
+                row_idx = int(inv.get("dom_row_idx", 0))
+                row_loc = self.page.locator("table tbody tr").nth(row_idx)
+                btn = row_loc.locator("a, button").last
+                btn.click()
+
+        # Attendi caricamento pagina dettaglio
+        btn_visualizza = self.page.locator(
+            "button:has-text('Visualizza file fattura'), a:has-text('Visualizza file fattura')"
+        ).first
+        btn_visualizza.wait_for(state="visible", timeout=15000)
+        self.page.wait_for_timeout(400)
+
+        # 2. Clicca 'Visualizza file fattura' gestendo sia apertura popup/nuova scheda, sia download diretto, sia vista inline/modal
+        pages_before = set(self.context.pages)
+        download_obj: Optional[Download] = None
+
+        def _on_dl(dl: Download):
+            nonlocal download_obj
+            download_obj = dl
+
+        self.page.on("download", _on_dl)
+        try:
+            btn_visualizza.click()
+            t_wait = time.time()
+            new_page: Optional[Page] = None
+
+            while time.time() - t_wait < 12.0:
+                self._check_cancel()
+                if download_obj is not None:
+                    break
+                curr_pages = set(self.context.pages)
+                diff = curr_pages - pages_before
+                if diff:
+                    new_page = list(diff)[0]
+                    break
+                # Controlla se è apparso un modal/iframe o bottone Stampa/PDF nella pagina stessa
+                if self.page.locator(".modal-body iframe, iframe[src*='fattura'], button:has-text('Stampa')").first.is_visible():
+                    break
+                time.sleep(0.25)
+
+            if download_obj is not None:
+                sugg = download_obj.suggested_filename or ""
+                if sugg.lower().endswith(".pdf"):
+                    download_obj.save_as(str(dest_pdf))
+                    return
+                else:
+                    tmp_path = dest_pdf.with_suffix(Path(sugg).suffix or ".tmp")
+                    download_obj.save_as(str(tmp_path))
+                    return
+
+            if new_page is not None:
+                try:
+                    new_page.wait_for_load_state("domcontentloaded", timeout=15000)
+                    new_page.wait_for_timeout(800)
+                    self._save_page_as_pdf(new_page, dest_pdf)
+                finally:
+                    try:
+                        new_page.close()
+                    except Exception:
+                        pass
+                return
+
+            # Vista inline o modale nella pagina corrente
+            self.page.wait_for_timeout(700)
+            # Verifica se il portale AdE ha mostrato un errore applicativo invece della fattura
+            try:
+                err_banner = self.page.locator(".alert:has-text('Si è verificato un errore'), [role='alert']:has-text('Si è verificato un errore')").first
+                if err_banner.is_visible():
+                    raise RuntimeError("Il portale AdE ha restituito 'Si è verificato un errore' durante la visualizzazione della fattura.")
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
+            # Se c'è un iframe con la fattura renderizzata, stampa il contenuto dell'iframe o della pagina
+            iframe_loc = self.page.locator(".modal-body iframe, iframe").first
+            if iframe_loc.count() > 0 and iframe_loc.is_visible():
+                src_url = iframe_loc.get_attribute("src") or ""
+                if src_url and not src_url.startswith("javascript"):
+                    pop = self.context.new_page()
+                    try:
+                        pop.goto(src_url if src_url.startswith("http") else f"https://ivaservizi.agenziaentrate.gov.it{src_url}", wait_until="domcontentloaded")
+                        pop.wait_for_timeout(700)
+                        self._save_page_as_pdf(pop, dest_pdf)
+                        return
+                    finally:
+                        pop.close()
+
+            self._save_page_as_pdf(self.page, dest_pdf)
+        finally:
+            try:
+                self.page.remove_listener("download", _on_dl)
+            except Exception:
+                pass
+            # Torna all'elenco fatture per l'eventuale fattura successiva
+            try:
+                if "dettaglio" in self.page.url.lower():
+                    self.page.go_back(wait_until="domcontentloaded", timeout=10000)
+                    self.page.wait_for_timeout(400)
+            except Exception:
+                pass
+
+    def close(self):
+        for obj, method in [(self.context, "close"), (self.browser, "close"), (self.playwright, "stop")]:
+            if obj:
+                try:
+                    getattr(obj, method)()
+                except Exception:
+                    pass
+        self.context = None
+        self.browser = None
+        self.playwright = None
+        self.page = None
+        self.is_logged_in = False
+
+
+class AdeWorker(threading.Thread):
+    """
+    Worker thread dedicato per l'automazione Playwright dell'Agenzia delle Entrate.
+    """
+
+    def __init__(
+        self,
+        log_callback: Optional[Callable[[str, str], None]] = None,
+        progress_callback: Optional[Callable[[float, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        company_select_callback: Optional[Callable[[List[Dict[str, str]]], str]] = None,
+    ):
+        super().__init__(daemon=True)
+        self.queue = queue.Queue()
+        self.log_callback = log_callback
+        self.progress_callback = progress_callback
+        self.cancel_event = cancel_event
+        self.company_select_callback = company_select_callback
+        self.session: Optional[AdeFattureSession] = None
+        self.running = True
+
+    def run(self):
+        try:
+            import asyncio
+            asyncio.set_event_loop(None)
+        except Exception:
+            pass
+        self.session = AdeFattureSession(
+            self.log_callback,
+            self.progress_callback,
+            self.cancel_event,
+            self.company_select_callback,
+        )
+        while self.running:
+            try:
+                item = self.queue.get(timeout=0.5)
+                if item is None:
+                    break
+                func, args, kwargs, callback, err_callback = item
+                try:
+                    res = func(self.session, *args, **kwargs)
+                    if callback:
+                        callback(res)
+                except InterruptedError as ie:
+                    if self.log_callback:
+                        self.log_callback("Operazione interrotta dall'utente.", "warning")
+                    if err_callback:
+                        err_callback(ie)
+                except Exception as e:
+                    tb_str = traceback.format_exc()
+                    if self.log_callback:
+                        self.log_callback(f"Errore durante l'operazione: {e}", "error")
+                    log_to_file(f"Errore worker: {e}\n{tb_str}", "ERROR")
+                    if err_callback:
+                        err_callback(e)
+                finally:
+                    self.queue.task_done()
+            except queue.Empty:
+                continue
+
+        if self.session:
+            try:
+                self.session.close()
+            except Exception:
+                pass
+
+    def submit(self, func, args=(), kwargs=None, callback=None, err_callback=None):
+        if kwargs is None:
+            kwargs = {}
+        self.queue.put((func, args, kwargs, callback, err_callback))
+
+    def stop(self):
+        self.running = False
+        self.queue.put(None)
