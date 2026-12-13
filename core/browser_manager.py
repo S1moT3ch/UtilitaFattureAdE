@@ -528,15 +528,7 @@ def launch_browser_with_fallback(
 
     if legacy:
         log(f"Rilevato sistema operativo legacy {os_desc}: priorità assoluta ai browser installati nel sistema.", "info")
-        if not detected_browsers:
-            err_msg = (
-                f"Nessun browser compatibile con {os_desc} è stato individuato automaticamente sul computer.\n"
-                "Su Windows 8.1 / 8 / 7 è necessario avere installato Google Chrome, Supermium o Microsoft Edge."
-            )
-            log(err_msg, "error")
-            raise BrowserNotFoundError(err_msg)
-
-        # Aggiungi tutti i browser rilevati in ordine di priorità
+        # Aggiungi tutti i browser Chromium-compatibili rilevati in ordine di priorità
         for b_name, b_path, b_type in detected_browsers:
             candidates.append((b_name, None, b_path))
     else:
@@ -580,6 +572,40 @@ def launch_browser_with_fallback(
         except Exception as err:
             last_error = err
             log(f"Avvio di {name} non riuscito: {err}. Tentativo motore alternativo...", "warning")
+
+    # Fallback finale su Mozilla Firefox (utile su Windows 8.1 / 8 / 7 dove Chromium moderno non è supportato)
+    firefox_candidates: List[Tuple[str, Optional[str]]] = []
+    for drive in get_available_drives():
+        for ff_rel in [
+            r"Program Files\Mozilla Firefox\firefox.exe",
+            r"Program Files (x86)\Mozilla Firefox\firefox.exe",
+        ]:
+            ff_path = os.path.join(drive, ff_rel)
+            if os.path.isfile(ff_path):
+                firefox_candidates.append(("Mozilla Firefox (Sistema)", ff_path))
+    firefox_candidates.append(("Firefox (Playwright)", None))
+
+    for ff_name, ff_path in firefox_candidates:
+        try:
+            ff_kwargs: Dict[str, Any] = {"headless": headless}
+            if ff_path:
+                ff_kwargs["executable_path"] = ff_path
+            log(f"Tentativo fallback motore: {ff_name}...", "debug")
+            browser = playwright_instance.firefox.launch(**ff_kwargs)
+            actual_info = BrowserEngineInfo(
+                engine_name=ff_name,
+                engine_type="firefox",
+                executable_path=ff_path,
+                channel=None,
+                is_legacy_os=legacy,
+                os_name=os_desc,
+                description=f"{ff_name} ({ff_path or 'Playwright'})",
+            )
+            log(f"Motore web avviato con successo: {ff_name}.", "success")
+            return browser, actual_info
+        except Exception as ff_err:
+            last_error = ff_err
+            log(f"Avvio di {ff_name} non riuscito: {ff_err}", "debug")
 
     # Se tutti i tentativi sono falliti
     if legacy:

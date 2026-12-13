@@ -25,7 +25,7 @@ from core.browser_manager import (
     BrowserEngineInfo,
 )
 from core.config import LOG_DIR, log_to_file
-from core.mkt_converter import MktPdfConverter
+from core.mkt_converter import MktPdfConverter, get_invoice_xml_bytes
 
 
 class AdeAuthenticationError(RuntimeError):
@@ -136,6 +136,26 @@ class AdeFattureSession:
             viewport={"width": 1440, "height": 900},
             locale="it-IT",
         )
+
+        # Blocca risorse pesanti inutili (immagini, font, media, tracker) per velocizzare il portale AdE
+        def _route_filter(route):
+            try:
+                req = route.request
+                rtype = req.resource_type
+                u_low = req.url.lower()
+                if rtype in ("image", "media", "font") or any(
+                    trk in u_low for trk in ("google-analytics", "googletagmanager", "doubleclick", "analytics")
+                ):
+                    route.abort()
+                    return
+            except Exception:
+                pass
+            try:
+                route.continue_()
+            except Exception:
+                pass
+
+        self.context.route("**/*", _route_filter)
         self.page = self.context.new_page()
         self.page.set_default_timeout(20000)
 
@@ -259,6 +279,14 @@ class AdeFattureSession:
             curr_url = self.page.url
             if "PortaleWeb/home" in curr_url or "portale.agenziaentrate.gov.it" in curr_url or "ivaservizi" in curr_url:
                 self.is_logged_in = True
+                try:
+                    self.page.locator("text=Ciao,").first.wait_for(state="visible", timeout=4000)
+                    body_txt = self.page.inner_text("body")
+                    m_name = re.search(r"Ciao,\s*([^\n\r]+)", body_txt, re.IGNORECASE)
+                    if m_name and not self.company_name:
+                        self.company_name = m_name.group(1).strip()
+                except Exception:
+                    pass
                 self.log("Autenticazione Fisconline completata con successo!", "success")
                 return
 
@@ -432,7 +460,9 @@ class AdeFattureSession:
         select_elem.dispatch_event("change")
         piva_clean = chosen_item["piva"]
         self.active_piva = piva_clean
-        self.company_name = chosen_item["text"]
+        raw_comp = chosen_item["text"] or piva_clean
+        clean_comp = re.sub(r"^\s*\d{11}\s*[-–:]\s*", "", raw_comp).strip()
+        self.company_name = clean_comp or raw_comp
         self.tipo_utenza = "Incaricato"
         self.log(f"Azienda di lavoro impostata: {piva_clean} ({chosen_item['text']})", "success")
 
@@ -612,7 +642,9 @@ class AdeFattureSession:
                 if radio.count() > 0:
                     radio.check(force=True)
                 else:
-                    self.page.locator("label:has-text('Me stesso')").first.click()
+                    lbl_me = self.page.locator("label:has-text('Me stesso')").first
+                    if lbl_me.is_visible():
+                        lbl_me.click(timeout=3000)
 
             btn_proc = self.page.locator("button:has-text('Procedi'):visible, button[type='submit']:visible").first
             if btn_proc.is_visible():
@@ -676,22 +708,19 @@ class AdeFattureSession:
         except Exception:
             pass
 
-    def connetti_e_apri_fatture(
+    def connetti_ad_ade(
         self,
         cf: str = "",
         password: str = "",
         pin: str = "",
         piva: str = "",
         tipo_utenza: str = "Incaricato",
-        headless: bool = False,
+        headless: bool = True,
         use_cns: bool = False,
-        tipo_fattura: str = "emesse",
-        date_from: str = "",
-        date_to: str = "",
-    ) -> List[Dict[str, Any]]:
+    ) -> Dict[str, str]:
         """
-        Esegue l'intero flusso: avvio browser -> login -> selezione utenza -> IvaServizi ->
-        Fatture elettroniche -> Elenco Emesse/Ricevute -> Filtro periodo -> Estrazione righe.
+        Esegue il flusso di accesso fino alla Home Consultazione Fatture Elettroniche:
+        avvio browser -> login -> selezione utenza -> IvaServizi -> cons-web/home.
         """
         self.start_browser(headless=headless)
         if use_cns:
@@ -701,6 +730,38 @@ class AdeFattureSession:
 
         piva_eff = self.seleziona_utenza_lavoro(piva, tipo_utenza)
         self.apri_sezione_fatture_e_corrispettivi(piva_eff, tipo_utenza)
+        self.update_progress(1.0, "Connessione AdE completata. Seleziona Emesse o Ricevute.")
+        return {
+            "active_piva": self.active_piva or piva_eff or cf,
+            "company_name": self.company_name or "",
+        }
+
+    def connetti_e_apri_fatture(
+        self,
+        cf: str = "",
+        password: str = "",
+        pin: str = "",
+        piva: str = "",
+        tipo_utenza: str = "Incaricato",
+        headless: bool = True,
+        use_cns: bool = False,
+        tipo_fattura: str = "emesse",
+        date_from: str = "",
+        date_to: str = "",
+    ) -> List[Dict[str, Any]]:
+        """
+        Esegue l'intero flusso: avvio browser -> login -> selezione utenza -> IvaServizi ->
+        Fatture elettroniche -> Elenco Emesse/Ricevute -> Filtro periodo -> Estrazione righe.
+        """
+        self.connetti_ad_ade(
+            cf=cf,
+            password=password,
+            pin=pin,
+            piva=piva,
+            tipo_utenza=tipo_utenza,
+            headless=headless,
+            use_cns=use_cns,
+        )
         return self.carica_elenco_fatture(tipo_fattura=tipo_fattura, date_from=date_from, date_to=date_to)
 
     def carica_elenco_fatture(
@@ -960,20 +1021,19 @@ class AdeFattureSession:
             self.log(f"Fallback page.pdf dopo avviso CDP: {cdp_err}", "debug")
             target_page.pdf(path=str(dest_pdf), format="A4", print_background=True)
 
-    def scarica_pdf_fatture(
+    def scarica_xml_e_csv_fatture(
         self,
         invoices: List[Dict[str, Any]],
         base_output_dir: str,
-        subfolder_per_company: bool = True,
-        subfolder_per_type: bool = True,
-        modello_pdf: str = "comp",
-        save_xml_too: bool = False,
+        date_from: str = "",
+        date_to: str = "",
+        export_csv: bool = True,
     ) -> Dict[str, Any]:
         """
         Per ciascuna fattura selezionata:
-        1. Scarica il file .xml / .xml.p7m dal portale AdE
-        2. Converte il file XML in PDF tramite il servizio mkt.it (MktPdfConverter)
-        3. Salva il PDF (ed eventualmente l'XML se richiesto) nella cartella di destinazione
+        1. Scarica il file .xml (o estrae l'XML da .p7m) e lo rinomina col numero della fattura
+        2. Salva tutto nella sottocartella <base>/<NomeAzienda>/<gg-mm-aaaa>_<gg-mm-aaaa>_<NomeAzienda>/
+        3. Esporta la tabella CSV dal portale AdE con lo stesso nome della sottocartella
         """
         self._check_cancel()
         if not self.is_alive:
@@ -981,73 +1041,163 @@ class AdeFattureSession:
 
         total = len(invoices)
         if total == 0:
-            return {"downloaded": 0, "failed": 0, "files": [], "dest_dir": base_output_dir}
+            return {"downloaded": 0, "failed": 0, "files": [], "dest_dir": base_output_dir, "csv_file": ""}
 
-        out_root = Path(base_output_dir)
-        if subfolder_per_company and self.active_piva:
-            comp_label = sanitize_filename(self.company_name or self.active_piva, 60)
-            out_root = out_root / comp_label
+        comp_name = sanitize_filename(self.company_name or self.active_piva or self._cf_logged or "Azienda", 60)
+        df_dash = (date_from or date.today().strftime("%d/%m/%Y")).strip().replace("/", "-")
+        dt_dash = (date_to or date.today().strftime("%d/%m/%Y")).strip().replace("/", "-")
+        folder_name = sanitize_filename(f"{df_dash}_{dt_dash}_{comp_name}", 100)
 
-        out_root.mkdir(parents=True, exist_ok=True)
+        dest_dir = Path(base_output_dir) / comp_name / folder_name
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
         downloaded_files: List[str] = []
         failed_items: List[str] = []
-        mkt = MktPdfConverter(log_callback=self.log)
+        used_names: Dict[str, int] = {}
 
-        try:
-            for idx, inv in enumerate(invoices):
-                self._check_cancel()
-                num = inv.get("numero") or f"doc_{idx+1}"
-                dt_em = inv.get("data_emissione") or ""
-                id_sdi = inv.get("id_sdi") or ""
-                tipo_f = inv.get("tipo_fattura") or "Emessa"
+        for idx, inv in enumerate(invoices):
+            self._check_cancel()
+            num = (inv.get("numero") or f"fattura_{idx+1}").strip()
+            dt_em = inv.get("data_emissione") or ""
 
-                self.update_progress(
-                    idx / total,
-                    f"Conversione PDF ({idx + 1}/{total}): Fattura n. {num} del {dt_em}...",
-                )
-                self.log(f"[{idx + 1}/{total}] Elaborazione fattura {tipo_f} n. {num} del {dt_em} (SdI: {id_sdi})...", "info")
+            self.update_progress(
+                idx / max(1, total),
+                f"Scaricamento XML ({idx + 1}/{total}): Fattura n. {num} del {dt_em}...",
+            )
+            self.log(f"[{idx + 1}/{total}] Scaricamento XML fattura n. {num} del {dt_em}...", "info")
 
-                dest_dir = out_root / (f"Fatture_{tipo_f}" if subfolder_per_type else "")
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                base_stem = sanitize_filename(f"Fattura_{tipo_f}_{num}_{dt_em}_{id_sdi}")
-                dest_pdf = dest_dir / f"{base_stem}.pdf"
+            num_clean = sanitize_filename(num, 80) or f"fattura_{idx+1}"
+            count = used_names.get(num_clean.lower(), 0) + 1
+            used_names[num_clean.lower()] = count
+            file_stem = num_clean if count == 1 else f"{num_clean}_{count}"
+            dest_xml = dest_dir / f"{file_stem}.xml"
 
-                xml_path: Optional[Path] = None
+            try:
+                tmp_path = self._download_xml_via_ade(inv, dest_dir, f"__tmp_{idx}_{file_stem}")
                 try:
-                    xml_path = self._download_xml_via_ade(inv, dest_dir, base_stem)
-                    mkt.convert_xml_to_pdf(xml_path, dest_pdf, modello_pdf=modello_pdf)
-                    downloaded_files.append(str(dest_pdf))
-                    self.log(f"PDF convertito (mkt.it): {dest_pdf.name}", "success")
-                except InterruptedError:
-                    raise
-                except Exception as mkt_err:
-                    self.log(f"Conversione XML->PDF via mkt.it non riuscita ({mkt_err}); tento fallback da anteprima AdE...", "warning")
-                    try:
-                        self._apri_dettaglio_e_salva_pdf(inv, dest_pdf)
-                        downloaded_files.append(str(dest_pdf))
-                        self.log(f"PDF salvato (fallback AdE): {dest_pdf.name}", "success")
-                    except InterruptedError:
-                        raise
-                    except Exception as e:
-                        failed_items.append(f"n. {num} ({dt_em}): {e}")
-                        self.log(f"Errore scaricamento PDF fattura n. {num}: {e}", "error")
+                    xml_bytes = get_invoice_xml_bytes(tmp_path)
+                    with open(dest_xml, "wb") as f_out:
+                        f_out.write(xml_bytes)
                 finally:
-                    if xml_path and xml_path.exists() and not save_xml_too:
+                    if tmp_path.exists():
                         try:
-                            xml_path.unlink()
+                            tmp_path.unlink()
                         except Exception:
                             pass
-        finally:
-            mkt.close()
 
-        self.update_progress(1.0, f"Completato: {len(downloaded_files)} PDF scaricati su {total}.")
+                downloaded_files.append(str(dest_xml))
+                self.log(f"XML salvato: {dest_xml.name}", "success")
+            except InterruptedError:
+                raise
+            except Exception as e:
+                failed_items.append(f"n. {num} ({dt_em}): {e}")
+                self.log(f"Errore scaricamento XML fattura n. {num}: {e}", "error")
+
+        csv_path_str = ""
+        if export_csv:
+            self.update_progress(0.95, "Esportazione tabella CSV dal portale AdE...")
+            try:
+                csv_path = self._esporta_tabella_csv(dest_dir, folder_name, invoices)
+                csv_path_str = str(csv_path)
+                self.log(f"CSV esportato: {csv_path.name}", "success")
+            except Exception as csv_err:
+                self.log(f"Avviso esportazione CSV: {csv_err}", "warning")
+
+        self.update_progress(1.0, f"Completato: {len(downloaded_files)} XML scaricati su {total}.")
         return {
             "downloaded": len(downloaded_files),
             "failed": len(failed_items),
             "failed_items": failed_items,
             "files": downloaded_files,
-            "dest_dir": str(out_root),
+            "csv_file": csv_path_str,
+            "dest_dir": str(dest_dir),
         }
+
+    def _esporta_tabella_csv(self, dest_dir: Path, base_name: str, fallback_rows: List[Dict[str, Any]]) -> Path:
+        """
+        Clicca su 'Esporta la tabella' su cons-web, inserisce il nome del file e clicca 'Esporta'.
+        Se la modale AdE non risponde, genera il CSV localmente dalle righe estratte.
+        """
+        dest_csv = dest_dir / f"{base_name}.csv"
+        try:
+            btn_exp = self.page.locator("button:has-text('Esporta la tabella'):visible, a:has-text('Esporta la tabella'):visible").first
+            btn_exp.wait_for(state="visible", timeout=6000)
+            btn_exp.click()
+
+            modal_inp = self.page.locator(".modal input[type='text']:visible, [role='dialog'] input[type='text']:visible").first
+            modal_inp.wait_for(state="visible", timeout=6000)
+            modal_inp.fill(base_name)
+            modal_inp.dispatch_event("input")
+
+            btn_confirm = self.page.locator(".modal button:has-text('Esporta'):visible, [role='dialog'] button:has-text('Esporta'):visible").first
+            with self.page.expect_download(timeout=15000) as dl_info:
+                btn_confirm.click()
+            dl = dl_info.value
+            dl.save_as(str(dest_csv))
+            return dest_csv
+        except Exception as e:
+            self.log(f"Fallback generazione CSV locale ({e})...", "debug")
+            import csv
+            with open(dest_csv, "w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.writer(f, delimiter=";")
+                writer.writerow([
+                    "Tipo fattura / Tipo documento", "Numero fattura / Documento",
+                    "Data emissione", "Identificativo controparte",
+                    "Imponibile / Importo", "Imposta", "SdI / File",
+                    "Consegna / Ricezione", "Bollo virtuale",
+                ])
+                for r in fallback_rows:
+                    writer.writerow([
+                        r.get("tipo_documento", ""), r.get("numero", ""),
+                        r.get("data_emissione", ""), r.get("controparte_id", ""),
+                        r.get("imponibile", ""), r.get("imposta", ""),
+                        r.get("id_sdi", ""), r.get("stato_consegna", ""),
+                        r.get("bollo", ""),
+                    ])
+            return dest_csv
+
+    def anteprima_pdf_fattura(self, inv: Dict[str, Any], modello_pdf: str = "comp") -> Path:
+        """
+        Scarica temporaneamente l'XML della singola fattura in TEMP, lo converte in PDF
+        tramite MktPdfConverter (senza salvarlo nella cartella di destinazione) e restituisce
+        il percorso del PDF temporaneo da aprire direttamente.
+        """
+        import tempfile
+        self._check_cancel()
+        if not self.is_alive:
+            raise RuntimeError("Sessione browser non attiva.")
+
+        num = (inv.get("numero") or "fattura").strip()
+        dt_em = inv.get("data_emissione") or ""
+        id_sdi = inv.get("id_sdi") or ""
+        stem = sanitize_filename(f"Anteprima_{num}_{dt_em}_{id_sdi}", 80)
+
+        tmp_dir = Path(tempfile.gettempdir()) / "UtilitaFattureAdE_Preview"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        dest_pdf = tmp_dir / f"{stem}.pdf"
+
+        self.update_progress(0.25, f"Scaricamento XML fattura n. {num}...")
+        xml_path: Optional[Path] = None
+        try:
+            xml_path = self._download_xml_via_ade(inv, tmp_dir, f"__preview_{stem}")
+            self.update_progress(0.65, f"Conversione anteprima PDF fattura n. {num}...")
+            mkt = MktPdfConverter(log_callback=self.log)
+            mkt.convert_xml_to_pdf(xml_path, dest_pdf, modello_pdf=modello_pdf)
+            self.update_progress(1.0, "Anteprima PDF pronta.")
+            return dest_pdf
+        except InterruptedError:
+            raise
+        except Exception as mkt_err:
+            self.log(f"Anteprima MKT non riuscita ({mkt_err}); uso anteprima portale AdE...", "warning")
+            self._apri_dettaglio_e_salva_pdf(inv, dest_pdf)
+            self.update_progress(1.0, "Anteprima PDF pronta.")
+            return dest_pdf
+        finally:
+            if xml_path and xml_path.exists():
+                try:
+                    xml_path.unlink()
+                except Exception:
+                    pass
 
     def _download_xml_via_ade(self, inv: Dict[str, Any], dest_dir: Path, base_stem: str) -> Path:
         """

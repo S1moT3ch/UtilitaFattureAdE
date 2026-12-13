@@ -35,6 +35,17 @@ from core.smartcard_detector import get_smartcard_status, SmartCardInfo, format_
 
 ctk.set_appearance_mode("Light")
 ctk.set_default_color_theme("blue")
+ctk.set_default_color_theme("green")
+
+
+def center_window(win: ctk.CTkToplevel, width: int, height: int):
+    """Centra una finestra popup esattamente al centro dello schermo."""
+    win.update_idletasks()
+    sw = win.winfo_screenwidth()
+    sh = win.winfo_screenheight()
+    x = max(0, (sw - width) // 2)
+    y = max(0, (sh - height) // 2)
+    win.geometry(f"{width}x{height}+{x}+{y}")
 
 
 def get_asset_path(filename: str) -> str:
@@ -137,8 +148,8 @@ class CanvasSpinner(tk.Canvas):
         pad = self.line_width + 4
         x0, y0, x1, y1 = pad, pad, self.size - pad, self.size - pad
         mode = ctk.get_appearance_mode()
-        track_col = "#30363d" if mode == "Dark" else "#e2e8f0"
-        arc_col = "#fb923c" if mode == "Dark" else "#ea580c"
+        track_col = "#30363d" if mode == "Dark" else "#e5e7eb"
+        arc_col = "#f59e0b" if mode == "Dark" else "#d97706"
         self.create_oval(x0, y0, x1, y1, outline=track_col, width=self.line_width)
         self.create_arc(x0, y0, x1, y1, start=self.angle, extent=110, style="arc", outline=arc_col, width=self.line_width)
         self.angle = (self.angle - 10) % 360
@@ -179,8 +190,8 @@ class AnimatedProgressBar(tk.Canvas):
         self._sync_bg()
         self.delete("all")
         mode = ctk.get_appearance_mode()
-        track_col = "#21262d" if mode == "Dark" else "#e2e8f0"
-        fill_col = "#38bdf8" if mode == "Dark" else "#0d6e8a"
+        track_col = "#21262d" if mode == "Dark" else "#e5e7eb"
+        fill_col = "#10b981" if mode == "Dark" else "#0f766e"
         self._round_rect(0, 0, self.bar_width, self.bar_height, self.radius, fill=track_col, outline="")
         fw = int(self.bar_width * self.curr_val)
         if fw > self.radius * 2:
@@ -238,11 +249,11 @@ class AdeTabSelector(ctk.CTkFrame):
         for val, btn in self.buttons.items():
             line = self.lines[val]
             if val == self.active_value:
-                btn.configure(text_color=("#0f2e42", "#38bdf8"))
-                line.configure(fg_color=("#0d6e8a", "#38bdf8"), height=2)
+                btn.configure(text_color=("#0f766e", "#34d399"))
+                line.configure(fg_color=("#0f766e", "#34d399"), height=2)
             else:
-                btn.configure(text_color=("#64748b", "#94a3b8"))
-                line.configure(fg_color=("#e2e8f0", "#30363d"), height=1)
+                btn.configure(text_color=("#6b7280", "#9ca3af"))
+                line.configure(fg_color=("#e5e7eb", "#30363d"), height=1)
 
 
 class UserSelectorDialog(ctk.CTkToplevel):
@@ -256,6 +267,7 @@ class UserSelectorDialog(ctk.CTkToplevel):
         self.transient(master)
         self.grab_set()
         apply_window_icon(self)
+        center_window(self, 760, 510)
 
         self.users = users
         self.on_select = on_select
@@ -286,7 +298,7 @@ class UserSelectorDialog(ctk.CTkToplevel):
             hdr_txt,
             text=f"Visualizzati {len(self.users)} di {len(self.users)} utenti totali.",
             font=ctk.CTkFont(size=11),
-            text_color=("#0d6e8a", "#38bdf8"),
+            text_color=("#0f766e", "#34d399"),
         )
         self.lbl_count.pack(anchor="w")
 
@@ -365,8 +377,8 @@ class UserSelectorDialog(ctk.CTkToplevel):
             height=34,
             corner_radius=8,
             font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color="#0d6e8a",
-            hover_color="#095268",
+            fg_color="#0f766e",
+            hover_color="#115e59",
             text_color="#ffffff",
             command=self._confirm_selection,
         ).pack(side="right")
@@ -442,6 +454,7 @@ class CompanySelectorDialog(ctk.CTkToplevel):
         self.transient(master)
         self.grab_set()
         apply_window_icon(self)
+        center_window(self, 560, 400)
 
         self.result: str = options[0]["value"] if options else ""
         self.options = options
@@ -488,6 +501,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self.transient(master)
         self.grab_set()
         apply_window_icon(self)
+        center_window(self, 620, 540)
 
         self.config_data = dict(config)
         self.on_save = on_save
@@ -505,13 +519,24 @@ class SettingsDialog(ctk.CTkToplevel):
         ctk.CTkLabel(row_theme, text="Tema grafico:", width=180, anchor="w").pack(side="left")
         self.var_theme = ctk.StringVar(value=self.config_data.get("appearance_mode", "Light"))
         ctk.CTkOptionMenu(row_theme, values=["Light", "Dark"], variable=self.var_theme).pack(side="left")
+        ctk.CTkOptionMenu(
+            row_theme,
+            values=["Light", "Dark"],
+            variable=self.var_theme,
+            fg_color="#0f766e",
+            button_color="#115e59",
+            button_hover_color="#134e4a",
+        ).pack(side="left")
 
         # Browser headless
         self.var_headless = ctk.BooleanVar(value=bool(self.config_data.get("headless", False)))
+        self.var_headless = ctk.BooleanVar(value=bool(self.config_data.get("headless", True)))
         ctk.CTkCheckBox(
             scroll,
             text="Esegui browser in background (modalità invisibile / headless)",
             variable=self.var_headless,
+            fg_color="#0f766e",
+            hover_color="#115e59",
         ).pack(anchor="w", pady=8)
 
         # Sottocartelle
@@ -544,13 +569,15 @@ class SettingsDialog(ctk.CTkToplevel):
         ctk.CTkOptionMenu(row_mkt, values=["Formato Compatto", "Formato Ministeriale"], variable=self.var_mkt_model).pack(side="left")
 
         # Cartella Output
-        ctk.CTkLabel(scroll, text="Cartella Base Salvataggio PDF:", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(12, 4))
+        ctk.CTkLabel(scroll, text="Cartella Base Salvataggio:", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(12, 4))
+        ctk.CTkLabel(scroll, text="Cartella Base Salvataggio (Fatture_AdE):", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(12, 4))
         row_out = ctk.CTkFrame(scroll, fg_color="transparent")
         row_out.pack(fill="x", pady=(0, 8))
         self.entry_out = ctk.CTkEntry(row_out)
         self.entry_out.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.entry_out.insert(0, self.config_data.get("output_dir", ""))
         ctk.CTkButton(row_out, text="Sfoglia...", width=80, command=self._browse_out).pack(side="right")
+        ctk.CTkButton(row_out, text="Sfoglia...", width=80, fg_color="#0f766e", hover_color="#115e59", command=self._browse_out).pack(side="right")
 
         # File Excel Credenziali
         ctk.CTkLabel(scroll, text="File Excel Elenco Credenziali (.xls / .xlsx):", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(10, 4))
@@ -560,6 +587,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self.entry_xls.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.entry_xls.insert(0, self.config_data.get("credentials_excel_path", ""))
         ctk.CTkButton(row_xls, text="Sfoglia...", width=80, command=self._browse_xls).pack(side="right")
+        ctk.CTkButton(row_xls, text="Sfoglia...", width=80, fg_color="#0f766e", hover_color="#115e59", command=self._browse_xls).pack(side="right")
 
         # Custom Browser Path
         ctk.CTkLabel(scroll, text="Percorso Browser Personalizzato (opzionale):", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(10, 4))
@@ -569,6 +597,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self.entry_browser.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.entry_browser.insert(0, self.config_data.get("custom_browser_path", ""))
         ctk.CTkButton(row_brw, text="Sfoglia...", width=80, command=self._browse_exe).pack(side="right")
+        ctk.CTkButton(row_brw, text="Sfoglia...", width=80, fg_color="#0f766e", hover_color="#115e59", command=self._browse_exe).pack(side="right")
 
         # Retention Log
         row_ret = ctk.CTkFrame(scroll, fg_color="transparent")
@@ -582,7 +611,7 @@ class SettingsDialog(ctk.CTkToplevel):
         btn_bar = ctk.CTkFrame(self, fg_color="transparent")
         btn_bar.pack(fill="x", padx=18, pady=(0, 14))
         ctk.CTkButton(btn_bar, text="Annulla", fg_color="#64748b", hover_color="#475569", command=self.destroy).pack(side="right", padx=(8, 0))
-        ctk.CTkButton(btn_bar, text="Salva Impostazioni", fg_color="#004781", hover_color="#003366", command=self._save).pack(side="right")
+        ctk.CTkButton(btn_bar, text="Salva Impostazioni", fg_color="#0f766e", hover_color="#115e59", command=self._save).pack(side="right")
 
     def _browse_out(self):
         d = filedialog.askdirectory(initialdir=self.entry_out.get() or str(Path.home()))
@@ -668,7 +697,7 @@ class UtilitaFattureApp(ctk.CTk):
         self._filtered_invoices: List[Dict[str, Any]] = []
         self._current_tipo_fattura = "emesse"
 
-        self.configure(fg_color=("#edf2f7", "#0d1117"))
+        self.configure(fg_color=("#f3f4f6", "#111317"))
         self.protocol("WM_DELETE_WINDOW", self._on_window_close_request)
 
         self._setup_ui()
@@ -689,29 +718,29 @@ class UtilitaFattureApp(ctk.CTk):
         self.grid_rowconfigure(1, weight=1)
         self.grid_rowconfigure(2, weight=0)
 
-        # 1. TOP BAR ISTITUZIONALE DEEP PETROL (#0f2e42)
-        self.top_bar = ctk.CTkFrame(self, height=48, corner_radius=0, fg_color="#0f2e42")
+        # 1. TOP BAR ISTITUZIONALE GRAPHITE (#1c2128) CON LOGO SCTECHNOLOGIES
+        self.top_bar = ctk.CTkFrame(self, height=50, corner_radius=0, fg_color="#1c2128")
         self.top_bar.grid(row=0, column=0, sticky="ew")
         self.top_bar.pack_propagate(False)
 
-        logo_path = get_asset_path("header_fatture_logo.png")
+        logo_path = get_asset_path("sctechnologies_header_custom.png")
         if os.path.exists(logo_path):
             self.header_logo_img = ctk.CTkImage(
                 light_image=Image.open(logo_path),
                 dark_image=Image.open(logo_path),
-                size=(233, 40),
+                size=(192, 34),
             )
-            ctk.CTkLabel(self.top_bar, image=self.header_logo_img, text="").pack(side="left", padx=(18, 12), pady=4)
+            ctk.CTkLabel(self.top_bar, image=self.header_logo_img, text="").pack(side="left", padx=(18, 12), pady=8)
         else:
             ctk.CTkLabel(
                 self.top_bar,
-                text=APP_NAME,
+                text="SCTechnologies",
                 font=ctk.CTkFont(size=15, weight="bold"),
                 text_color="#ffffff",
             ).pack(side="left", padx=20, pady=8)
 
         self.header_right = ctk.CTkFrame(self.top_bar, fg_color="transparent")
-        self.header_right.pack(side="right", padx=16, pady=9)
+        self.header_right.pack(side="right", padx=16, pady=10)
 
         logout_pil_img = create_bootstrap_logout_icon(16, color=(255, 255, 255))
         self.logout_icon = ctk.CTkImage(light_image=logout_pil_img, dark_image=logout_pil_img, size=(16, 16))
@@ -740,15 +769,15 @@ class UtilitaFattureApp(ctk.CTk):
             height=28,
             corner_radius=6,
             font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color="#0d6e8a",
-            hover_color="#095268",
+            fg_color="#2d333b",
+            hover_color="#373e47",
             border_width=1,
-            border_color="#38bdf8",
+            border_color="#0f766e",
             text_color="#ffffff",
             command=self._open_settings,
         )
 
-        # 2. MAIN CONTAINER
+        # 2. MAIN CONTAINER (tutte le schermate grigliate una volta sola -> switch istantaneo con tkraise)
         self.main_container = ctk.CTkFrame(self, fg_color="transparent")
         self.main_container.grid(row=1, column=0, sticky="nsew", padx=16, pady=12)
         self.main_container.grid_columnconfigure(0, weight=1)
@@ -756,10 +785,14 @@ class UtilitaFattureApp(ctk.CTk):
 
         self._build_screen_login()
         self._build_screen_progress()
+        self._build_screen_choose_type()
         self._build_screen_results()
 
-        # 3. FOOTER BAR ISTITUZIONALE (#0f2e42)
-        self.footer_bar = ctk.CTkFrame(self, height=28, corner_radius=0, fg_color="#0f2e42")
+        for scr in (self.screen_login, self.screen_progress, self.screen_choose_type, self.screen_results):
+            scr.grid(row=0, column=0, sticky="nsew")
+
+        # 3. FOOTER BAR ISTITUZIONALE (#1c2128)
+        self.footer_bar = ctk.CTkFrame(self, height=28, corner_radius=0, fg_color="#1c2128")
         self.footer_bar.grid(row=2, column=0, sticky="ew")
         self.footer_bar.pack_propagate(False)
 
@@ -767,7 +800,7 @@ class UtilitaFattureApp(ctk.CTk):
             self.footer_bar,
             text=f"{APP_NAME} v{APP_VERSION}  •  Sviluppato da SC Technologies",
             font=ctk.CTkFont(size=11),
-            text_color="#cbd5e1",
+            text_color="#d1d5db",
         ).pack(side="right", padx=20)
 
     def _build_screen_login(self):
@@ -947,8 +980,8 @@ class UtilitaFattureApp(ctk.CTk):
             height=42,
             corner_radius=8,
             font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color="#0d6e8a",
-            hover_color="#095268",
+            fg_color="#0f766e",
+            hover_color="#115e59",
             command=self._start_login_process,
         )
         self.btn_login.pack(fill="x")
@@ -970,8 +1003,8 @@ class UtilitaFattureApp(ctk.CTk):
             height=42,
             corner_radius=8,
             font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color="#0d6e8a",
-            hover_color="#095268",
+            fg_color="#0f766e",
+            hover_color="#115e59",
             command=self._start_login_process_cns,
         )
         self.btn_login_cns.pack(fill="x", pady=(0, 10))
@@ -1082,6 +1115,108 @@ class UtilitaFattureApp(ctk.CTk):
         )
         self.btn_stop.pack()
 
+    def _build_screen_choose_type(self):
+        """Schermata intermedia post-login per scegliere Fatture Emesse o Fatture Ricevute."""
+        self.screen_choose_type = ctk.CTkFrame(self.main_container, fg_color="transparent")
+        self.screen_choose_type.grid_columnconfigure(0, weight=1)
+        self.screen_choose_type.grid_rowconfigure(0, weight=1)
+
+        center_box = ctk.CTkFrame(self.screen_choose_type, fg_color="transparent")
+        center_box.place(relx=0.5, rely=0.5, anchor="center")
+
+        self.lbl_choose_company = ctk.CTkLabel(
+            center_box,
+            text="🏢 Utenza connessa",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=("#0f766e", "#34d399"),
+        )
+        self.lbl_choose_company.pack(pady=(0, 6))
+
+        ctk.CTkLabel(
+            center_box,
+            text="Quali fatture desideri consultare?",
+            font=ctk.CTkFont(size=24, weight="bold"),
+            text_color=("#111827", "#f9fafb"),
+        ).pack(pady=(0, 6))
+
+        ctk.CTkLabel(
+            center_box,
+            text="Seleziona la sezione del portale Agenzia delle Entrate da caricare.",
+            font=ctk.CTkFont(size=13),
+            text_color=("#4b5563", "#9ca3af"),
+        ).pack(pady=(0, 22))
+
+        cards_row = ctk.CTkFrame(center_box, fg_color="transparent")
+        cards_row.pack()
+
+        # Card Emesse
+        card_em = ctk.CTkFrame(
+            cards_row,
+            width=260,
+            height=210,
+            corner_radius=14,
+            fg_color=("#ffffff", "#1c2128"),
+            border_width=1,
+            border_color=("#d1d5db", "#30363d"),
+        )
+        card_em.grid(row=0, column=0, padx=12)
+        card_em.pack_propagate(False)
+
+        ctk.CTkLabel(card_em, text="📤", font=ctk.CTkFont(size=38)).pack(pady=(22, 8))
+        ctk.CTkLabel(card_em, text="Fatture Emesse", font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(0, 4))
+        ctk.CTkLabel(
+            card_em,
+            text="Consulta ed esporta \nle fatture emesse verso clienti.",
+            font=ctk.CTkFont(size=11),
+            text_color=("#6b7280", "#9ca3af"),
+            justify="center",
+        ).pack(pady=(0, 14))
+        ctk.CTkButton(
+            card_em,
+            text="Apri Emesse",
+            width=180,
+            height=36,
+            corner_radius=8,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#0f766e",
+            hover_color="#115e59",
+            command=lambda: self._choose_invoice_type("emesse"),
+        ).pack()
+
+        # Card Ricevute
+        card_ric = ctk.CTkFrame(
+            cards_row,
+            width=260,
+            height=210,
+            corner_radius=14,
+            fg_color=("#ffffff", "#1c2128"),
+            border_width=1,
+            border_color=("#d1d5db", "#30363d"),
+        )
+        card_ric.grid(row=0, column=1, padx=12)
+        card_ric.pack_propagate(False)
+
+        ctk.CTkLabel(card_ric, text="📥", font=ctk.CTkFont(size=38)).pack(pady=(22, 8))
+        ctk.CTkLabel(card_ric, text="Fatture Ricevute", font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(0, 4))
+        ctk.CTkLabel(
+            card_ric,
+            text="Consulta ed esporta \nle fatture ricevute da fornitori.",
+            font=ctk.CTkFont(size=11),
+            text_color=("#6b7280", "#9ca3af"),
+            justify="center",
+        ).pack(pady=(0, 14))
+        ctk.CTkButton(
+            card_ric,
+            text="Apri Ricevute",
+            width=180,
+            height=36,
+            corner_radius=8,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#d97706",
+            hover_color="#b45309",
+            command=lambda: self._choose_invoice_type("ricevute"),
+        ).pack()
+
     def _build_screen_results(self):
         self.screen_results = ctk.CTkFrame(self.main_container, fg_color="transparent")
         self.screen_results.grid_columnconfigure(0, weight=1)
@@ -1103,7 +1238,7 @@ class UtilitaFattureApp(ctk.CTk):
             top_bar,
             text="🏢 Utenza Attiva: Rilevamento...",
             font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=("#0f2e42", "#38bdf8"),
+            text_color=("#0f766e", "#34d399"),
         )
         self.lbl_active_company.grid(row=0, column=0, padx=14, pady=10, sticky="w")
 
@@ -1151,6 +1286,7 @@ class UtilitaFattureApp(ctk.CTk):
 
         row_short = ctk.CTkFrame(col_dates, fg_color="transparent")
         row_short.pack(fill="x")
+        row_short.pack(fill="x", pady=(0, 4))
         for c in range(3):
             row_short.grid_columnconfigure(c, weight=1)
         ctk.CTkButton(
@@ -1169,6 +1305,35 @@ class UtilitaFattureApp(ctk.CTk):
             command=self._step_one_month_forward,
         ).grid(row=0, column=2, sticky="ew", padx=(2, 0))
 
+        # Riga Trimestre con frecce ◀ / Trimestre / ▶
+        row_quarter = ctk.CTkFrame(col_dates, fg_color="transparent")
+        row_quarter.pack(fill="x")
+        row_quarter.grid_columnconfigure(0, weight=0)
+        row_quarter.grid_columnconfigure(1, weight=1)
+        row_quarter.grid_columnconfigure(2, weight=0)
+
+        self.btn_q_prev = ctk.CTkButton(
+            row_quarter, text="◀", width=34, height=24, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#f1f5f9", "#21262d"), text_color=("#334155", "#cbd5e1"),
+            command=lambda: self._step_quarter(-1),
+        )
+        self.btn_q_prev.grid(row=0, column=0, padx=(0, 3))
+
+        self.btn_quarter = ctk.CTkButton(
+            row_quarter, text="Trimestre", height=24, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#ecfdf5", "#064e3b"), hover_color=("#d1fae5", "#065f46"),
+            text_color=("#0f766e", "#34d399"), border_width=1, border_color=("#a7f3d0", "#059669"),
+            command=self._set_current_quarter,
+        )
+        self.btn_quarter.grid(row=0, column=1, sticky="ew", padx=2)
+
+        self.btn_q_next = ctk.CTkButton(
+            row_quarter, text="▶", width=34, height=24, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#f1f5f9", "#21262d"), text_color=("#334155", "#cbd5e1"),
+            command=lambda: self._step_quarter(1),
+        )
+        self.btn_q_next.grid(row=0, column=2, padx=(3, 0))
+
         # Col 1: Cartella Destinazione
         col_dest = ctk.CTkFrame(panel_ctrl, fg_color="transparent")
         col_dest.grid(row=0, column=1, padx=10, pady=10, sticky="nsew")
@@ -1176,7 +1341,7 @@ class UtilitaFattureApp(ctk.CTk):
 
         ctk.CTkLabel(
             col_dest,
-            text="Cartella Destinazione PDF:",
+            text="Cartella Destinazione (Fatture_AdE / NomeAzienda):",
             font=ctk.CTkFont(size=11, weight="bold"),
             text_color=("#334155", "#cbd5e1"),
         ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 3))
@@ -1212,8 +1377,8 @@ class UtilitaFattureApp(ctk.CTk):
             text="🔍 Carica / Aggiorna Fatture",
             height=34,
             font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color="#0d6e8a",
-            hover_color="#095268",
+            fg_color="#0f766e",
+            hover_color="#115e59",
             command=self._reload_invoices_period,
         )
         self.btn_search_invoices.pack(fill="x", pady=(0, 6))
@@ -1225,23 +1390,23 @@ class UtilitaFattureApp(ctk.CTk):
 
         self.btn_download_selected = ctk.CTkButton(
             row_dl,
-            text="📥 Scarica Selezionate",
+            text="📥 Scarica XML + CSV Sel.",
             height=34,
             font=ctk.CTkFont(size=11, weight="bold"),
             fg_color="#15803d",
             hover_color="#166534",
-            command=lambda: self._download_pdfs(selected_only=True),
+            command=lambda: self._download_xml_and_csv(selected_only=True),
         )
         self.btn_download_selected.grid(row=0, column=0, sticky="ew", padx=(0, 3))
 
         self.btn_download_all = ctk.CTkButton(
             row_dl,
-            text="📥 Scarica Tutte (PDF)",
+            text="📥 Scarica Tutti (XML+CSV)",
             height=34,
             font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color="#ea580c",
-            hover_color="#c2410c",
-            command=lambda: self._download_pdfs(selected_only=False),
+            fg_color="#d97706",
+            hover_color="#b45309",
+            command=lambda: self._download_xml_and_csv(selected_only=False),
         )
         self.btn_download_all.grid(row=0, column=1, sticky="ew", padx=(3, 0))
 
@@ -1251,10 +1416,10 @@ class UtilitaFattureApp(ctk.CTk):
         for i in range(4):
             kpi_bar.grid_columnconfigure(i, weight=1)
 
-        self.lbl_kpi_count = self._create_kpi_card(kpi_bar, 0, "Fatture Individuate", "0", ("#003366", "#38bdf8"))
-        self.lbl_kpi_selected = self._create_kpi_card(kpi_bar, 1, "Selezionate", "0", ("#15803d", "#4ade80"))
-        self.lbl_kpi_imponibile = self._create_kpi_card(kpi_bar, 2, "Totale Imponibile", "€ 0,00", ("#0f172a", "#f8fafc"))
-        self.lbl_kpi_imposta = self._create_kpi_card(kpi_bar, 3, "Totale Imposta", "€ 0,00", ("#ea580c", "#fb923c"))
+        self.lbl_kpi_count = self._create_kpi_card(kpi_bar, 0, "Fatture Individuate", "0", ("#1f2937", "#f9fafb"))
+        self.lbl_kpi_selected = self._create_kpi_card(kpi_bar, 1, "Selezionate", "0", ("#0f766e", "#34d399"))
+        self.lbl_kpi_imponibile = self._create_kpi_card(kpi_bar, 2, "Totale Imponibile", "€ 0,00", ("#1f2937", "#f9fafb"))
+        self.lbl_kpi_imposta = self._create_kpi_card(kpi_bar, 3, "Totale Imposta", "€ 0,00", ("#d97706", "#fbbf24"))
 
         # 4. TABELLA FATTURE
         table_card = ctk.CTkFrame(
@@ -1272,7 +1437,7 @@ class UtilitaFattureApp(ctk.CTk):
         t_header.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 4))
         ctk.CTkLabel(
             t_header,
-            text="Elenco Fatture (doppio click su una riga per scaricare subito il PDF)",
+            text="Elenco Fatture (doppio click su una riga per aprire il PDF in anteprima)",
             font=ctk.CTkFont(size=12, weight="bold"),
         ).pack(side="left")
 
@@ -1361,7 +1526,7 @@ class UtilitaFattureApp(ctk.CTk):
         sel_bg = "#004781"
         style.configure("Treeview", background=bg, foreground=fg, fieldbackground=bg, rowheight=28, font=("Segoe UI", 10))
         style.configure("Treeview.Heading", background=head_bg, foreground=fg, font=("Segoe UI", 10, "bold"), relief="flat")
-        style.map("Treeview", background=[("selected", "#0d6e8a")], foreground=[("selected", "#ffffff")])
+        style.map("Treeview", background=[("selected", "#0f766e")], foreground=[("selected", "#ffffff")])
 
     def _toggle_pwd_visibility(self):
         self._pwd_visible = not getattr(self, "_pwd_visible", False)
@@ -1373,23 +1538,32 @@ class UtilitaFattureApp(ctk.CTk):
 
     def _show_screen(self, name: str):
         self.current_screen = name
-        for s in (self.screen_login, self.screen_progress, self.screen_results):
-            s.grid_forget()
+        mapping = {
+            "login": self.screen_login,
+            "progress": self.screen_progress,
+            "choose_type": self.screen_choose_type,
+            "results": self.screen_results,
+        }
+        target = mapping.get(name, self.screen_login)
 
         if name == "login":
-            self.screen_login.grid(row=0, column=0, sticky="nsew")
             self.btn_header_logout.pack_forget()
             self.btn_header_settings.pack_forget()
             self.big_spinner.stop()
         elif name == "progress":
-            self.screen_progress.grid(row=0, column=0, sticky="nsew")
             self.btn_header_settings.pack_forget()
             self.big_spinner.start()
-        elif name == "results":
-            self.screen_results.grid(row=0, column=0, sticky="nsew")
+        elif name == "choose_type":
             self.btn_header_logout.pack(side="right")
             self.btn_header_settings.pack(side="right", padx=(0, 8))
             self.big_spinner.stop()
+        elif name == "results":
+            self.btn_header_logout.pack(side="right")
+            self.btn_header_settings.pack(side="right", padx=(0, 8))
+            self.big_spinner.stop()
+
+        target.tkraise()
+        self.update_idletasks()
 
     def _set_initial_focus(self):
         if self.current_screen == "login":
@@ -1407,9 +1581,73 @@ class UtilitaFattureApp(ctk.CTk):
         self.entry_date_from.insert(0, first_day.strftime("%d/%m/%Y"))
         self.entry_date_to.delete(0, "end")
         self.entry_date_to.insert(0, today.strftime("%d/%m/%Y"))
+        self._active_q_year = today.year
+        self._active_q_num = (today.month - 1) // 3 + 1
+        self._update_quarter_nav_state()
 
     def _set_current_month(self):
         self._set_default_dates()
+
+    def _get_quarter_dates(self, year: int, q_num: int) -> Tuple[date, date]:
+        start_month = (q_num - 1) * 3 + 1
+        start_dt = date(year, start_month, 1)
+        end_dt = (start_dt + relativedelta(months=3) - relativedelta(days=1))
+        return start_dt, end_dt
+
+    def _update_quarter_nav_state(self):
+        today = date.today()
+        curr_y = today.year
+        curr_q = (today.month - 1) // 3 + 1
+        q_y = getattr(self, "_active_q_year", curr_y)
+        q_n = getattr(self, "_active_q_num", curr_q)
+        is_current_or_future = (q_y, q_n) >= (curr_y, curr_q)
+        if hasattr(self, "btn_q_next"):
+            self.btn_q_next.configure(state="disabled" if is_current_or_future else "normal")
+        if hasattr(self, "btn_quarter"):
+            self.btn_quarter.configure(text=f"Trimestre (Q{q_n} {q_y})")
+
+    def _set_current_quarter(self):
+        today = date.today()
+        self._active_q_year = today.year
+        self._active_q_num = (today.month - 1) // 3 + 1
+        d_from, d_to = self._get_quarter_dates(self._active_q_year, self._active_q_num)
+        self.entry_date_from.delete(0, "end")
+        self.entry_date_from.insert(0, d_from.strftime("%d/%m/%Y"))
+        self.entry_date_to.delete(0, "end")
+        self.entry_date_to.insert(0, d_to.strftime("%d/%m/%Y"))
+        self._update_quarter_nav_state()
+        if self.worker and self.worker.session and self.worker.session.is_alive and not self.is_busy:
+            self._reload_invoices_period()
+
+    def _step_quarter(self, delta: int):
+        today = date.today()
+        curr_y = today.year
+        curr_q = (today.month - 1) // 3 + 1
+        q_y = getattr(self, "_active_q_year", curr_y)
+        q_n = getattr(self, "_active_q_num", curr_q)
+
+        new_q = q_n + delta
+        new_y = q_y
+        if new_q < 1:
+            new_q = 4
+            new_y -= 1
+        elif new_q > 4:
+            new_q = 1
+            new_y += 1
+
+        if (new_y, new_q) > (curr_y, curr_q):
+            return
+
+        self._active_q_year = new_y
+        self._active_q_num = new_q
+        d_from, d_to = self._get_quarter_dates(new_y, new_q)
+        self.entry_date_from.delete(0, "end")
+        self.entry_date_from.insert(0, d_from.strftime("%d/%m/%Y"))
+        self.entry_date_to.delete(0, "end")
+        self.entry_date_to.insert(0, d_to.strftime("%d/%m/%Y"))
+        self._update_quarter_nav_state()
+        if self.worker and self.worker.session and self.worker.session.is_alive and not self.is_busy:
+            self._reload_invoices_period()
 
     def _step_one_month_back(self):
         self._shift_month(-1)
@@ -1563,25 +1801,18 @@ class UtilitaFattureApp(ctk.CTk):
         if self.worker.session:
             self.worker.session.custom_browser_path = self.config.get("custom_browser_path", "")
 
-        df = self.entry_date_from.get().strip()
-        dt = self.entry_date_to.get().strip()
-        tipo = self._current_tipo_fattura
-
         def _task(sess: AdeFattureSession):
             sess.custom_browser_path = self.config.get("custom_browser_path", "")
-            return sess.connetti_e_apri_fatture(
+            return sess.connetti_ad_ade(
                 cf=cf,
                 password=pwd,
                 pin=pin,
                 piva=piva,
-                headless=bool(self.config.get("headless", False)),
+                headless=bool(self.config.get("headless", True)),
                 use_cns=use_cns,
-                tipo_fattura=tipo,
-                date_from=df,
-                date_to=dt,
             )
 
-        def _on_ok(rows):
+        def _on_ok(info):
             def _ui():
                 self.is_busy = False
                 if self.worker and self.worker.session:
@@ -1589,8 +1820,16 @@ class UtilitaFattureApp(ctk.CTk):
                     self.active_company_name = self.worker.session.company_name
                 comp_txt = self.active_company_name or self.active_piva or cf
                 self.lbl_active_company.configure(text=f"🏢 Utenza Attiva: {comp_txt}")
-                self._populate_invoices(rows or [])
-                self._show_screen("results")
+                self.lbl_choose_company.configure(text=f"🏢 Utenza connessa: {comp_txt}")
+
+                # Imposta cartella visualizzata: <base_output_dir>\<NomeAzienda>
+                from core.ade_bot import sanitize_filename
+                base_out = self.config.get("output_dir", str(Path.home() / "Documents" / "Fatture_AdE"))
+                comp_dir = str(Path(base_out) / sanitize_filename(comp_txt, 60))
+                self.entry_out_dir.delete(0, "end")
+                self.entry_out_dir.insert(0, comp_dir)
+
+                self._show_screen("choose_type")
             self.after(0, _ui)
 
         def _on_err(err):
@@ -1611,6 +1850,38 @@ class UtilitaFattureApp(ctk.CTk):
             self.after(0, _ui)
 
         self.worker.submit(_task, callback=_on_ok, err_callback=_on_err)
+
+    def _launch_invoice_sorter_pdf(self, source_dir: str, csv_file: str):
+        """Avvia InvoiceSorterPDF precaricando modalità (emesse/ricevute), cartella XML e CSV."""
+        sorter_dir = Path(r"d:\SIMONE\Sites\InvoiceSorterPDF")
+        sorter_script = sorter_dir / "app_gui.py"
+        if not sorter_script.exists():
+            messagebox.showwarning(
+                "Invoice Sorter PDF non trovato",
+                f"Impossibile trovare {sorter_script}.",
+                parent=self,
+            )
+            return
+
+        cmd = [
+            sys.executable,
+            str(sorter_script),
+            "--mode", self._current_tipo_fattura,
+            "--source", str(source_dir),
+        ]
+        if csv_file and os.path.isfile(csv_file):
+            cmd.extend(["--csv", str(csv_file)])
+
+        try:
+            subprocess.Popen(cmd, cwd=str(sorter_dir))
+            self._append_log(f"Avviato Invoice Sorter PDF ({self._current_tipo_fattura}) su {source_dir}", "success")
+        except Exception as e:
+            messagebox.showerror("Errore Avvio Invoice Sorter PDF", str(e), parent=self)
+
+    def _choose_invoice_type(self, tipo: str):
+        self._current_tipo_fattura = "ricevute" if "ricev" in tipo.lower() else "emesse"
+        self.seg_tipo_fattura.set("Fatture Ricevute" if self._current_tipo_fattura == "ricevute" else "Fatture Emesse")
+        self._reload_invoices_period()
 
     def _on_tipo_fattura_changed(self, label: str):
         new_tipo = "ricevute" if "ricev" in label.lower() else "emesse"
@@ -1649,6 +1920,33 @@ class UtilitaFattureApp(ctk.CTk):
             self.after(0, _ui)
 
         self.worker.submit(_task, callback=_on_ok, err_callback=_on_err)
+
+    def _launch_invoice_sorter_pdf(self, source_dir: str, csv_file: str):
+        """Avvia InvoiceSorterPDF precaricando modalità (emesse/ricevute), cartella XML e CSV."""
+        sorter_dir = Path(r"d:\SIMONE\Sites\InvoiceSorterPDF")
+        sorter_script = sorter_dir / "app_gui.py"
+        if not sorter_script.exists():
+            messagebox.showwarning(
+                "Invoice Sorter PDF non trovato",
+                f"Impossibile trovare {sorter_script}.",
+                parent=self,
+            )
+            return
+
+        cmd = [
+            sys.executable,
+            str(sorter_script),
+            "--mode", self._current_tipo_fattura,
+            "--source", str(source_dir),
+        ]
+        if csv_file and os.path.isfile(csv_file):
+            cmd.extend(["--csv", str(csv_file)])
+
+        try:
+            subprocess.Popen(cmd, cwd=str(sorter_dir))
+            self._append_log(f"Avviato Invoice Sorter PDF ({self._current_tipo_fattura}) su {source_dir}", "success")
+        except Exception as e:
+            messagebox.showerror("Errore Avvio Invoice Sorter PDF", str(e), parent=self)
 
     @staticmethod
     def _parse_euro(val: str) -> float:
@@ -1728,10 +2026,40 @@ class UtilitaFattureApp(ctk.CTk):
 
     def _on_row_double_click(self, event=None):
         sel = self.tree.selection()
-        if sel:
-            self._download_pdfs(selected_only=True)
+        if not sel or self.is_busy or not self.worker or not self.worker.session or not self.worker.session.is_alive:
+            return
+        inv = self._filtered_invoices[int(sel[0])]
+        modello_pdf = str(self.config.get("mkt_pdf_model", "comp"))
 
-    def _download_pdfs(self, selected_only: bool):
+        self.is_busy = True
+        self.cancel_event.clear()
+        self._show_screen("progress")
+
+        def _task(sess: AdeFattureSession):
+            return sess.anteprima_pdf_fattura(inv, modello_pdf=modello_pdf)
+
+        def _on_ok(pdf_path):
+            def _ui():
+                self.is_busy = False
+                self._show_screen("results")
+                if pdf_path and os.path.exists(str(pdf_path)):
+                    if sys.platform == "win32":
+                        os.startfile(str(pdf_path))
+                    else:
+                        subprocess.Popen(["xdg-open", str(pdf_path)])
+            self.after(0, _ui)
+
+        def _on_err(err):
+            def _ui():
+                self.is_busy = False
+                self._show_screen("results")
+                if not isinstance(err, InterruptedError):
+                    messagebox.showerror("Errore Anteprima PDF", str(err), parent=self)
+            self.after(0, _ui)
+
+        self.worker.submit(_task, callback=_on_ok, err_callback=_on_err)
+
+    def _download_xml_and_csv(self, selected_only: bool):
         if self.is_busy or not self.worker or not self.worker.session or not self.worker.session.is_alive:
             return
 
@@ -1747,24 +2075,21 @@ class UtilitaFattureApp(ctk.CTk):
                 messagebox.showwarning("Elenco vuoto", "Non ci sono fatture da scaricare.", parent=self)
                 return
 
-        out_dir = self.entry_out_dir.get().strip() or self.config.get("output_dir", "")
-        sub_comp = bool(self.config.get("subfolder_per_company", True))
-        sub_type = bool(self.config.get("subfolder_per_type", True))
-        modello_pdf = str(self.config.get("mkt_pdf_model", "comp"))
-        save_xml_too = bool(self.config.get("save_xml_too", False))
+        base_out_dir = self.config.get("output_dir", str(Path.home() / "Documents" / "Fatture_AdE"))
+        df = self.entry_date_from.get().strip()
+        dt = self.entry_date_to.get().strip()
 
         self.is_busy = True
         self.cancel_event.clear()
         self._show_screen("progress")
 
         def _task(sess: AdeFattureSession):
-            return sess.scarica_pdf_fatture(
+            return sess.scarica_xml_e_csv_fatture(
                 invoices=targets,
-                base_output_dir=out_dir,
-                subfolder_per_company=sub_comp,
-                subfolder_per_type=sub_type,
-                modello_pdf=modello_pdf,
-                save_xml_too=save_xml_too,
+                base_output_dir=base_out_dir,
+                date_from=df,
+                date_to=dt,
+                export_csv=True,
             )
 
         def _on_ok(res):
@@ -1773,11 +2098,18 @@ class UtilitaFattureApp(ctk.CTk):
                 self._show_screen("results")
                 dl_cnt = res.get("downloaded", 0)
                 fail_cnt = res.get("failed", 0)
-                dest = res.get("dest_dir", out_dir)
-                msg = f"Scaricati {dl_cnt} PDF su {len(targets)} fatture.\nCartella: {dest}"
+                dest = res.get("dest_dir", base_out_dir)
+                csv_f = res.get("csv_file", "")
+                msg = f"Scaricati {dl_cnt} file XML su {len(targets)} fatture.\n"
+                if csv_f:
+                    msg += f"CSV esportato: {os.path.basename(csv_f)}\n"
+                msg += f"Cartella: {dest}\n\n"
+                msg += "Vuoi importare direttamente questi dati in una nuova sessione di Invoice Sorter PDF?"
                 if fail_cnt > 0:
-                    msg += f"\n\nNon riuscite ({fail_cnt}):\n" + "\n".join(res.get("failed_items", [])[:5])
-                messagebox.showinfo("Scaricamento PDF Completato", msg, parent=self)
+                    msg += f"\n\n(Non riuscite {fail_cnt}: " + ", ".join(res.get("failed_items", [])[:3]) + ")"
+
+                if messagebox.askyesno("Scaricamento Completato — Apri in Invoice Sorter PDF", msg, parent=self):
+                    self._launch_invoice_sorter_pdf(dest, csv_f)
             self.after(0, _ui)
 
         def _on_err(err):
@@ -1785,10 +2117,37 @@ class UtilitaFattureApp(ctk.CTk):
                 self.is_busy = False
                 self._show_screen("results")
                 if not isinstance(err, InterruptedError):
-                    messagebox.showerror("Errore Scaricamento PDF", str(err), parent=self)
+                    messagebox.showerror("Errore Scaricamento XML", str(err), parent=self)
             self.after(0, _ui)
 
         self.worker.submit(_task, callback=_on_ok, err_callback=_on_err)
+
+    def _launch_invoice_sorter_pdf(self, source_dir: str, csv_file: str):
+        """Avvia InvoiceSorterPDF precaricando modalità (emesse/ricevute), cartella XML e CSV."""
+        sorter_dir = Path(r"d:\SIMONE\Sites\InvoiceSorterPDF")
+        sorter_script = sorter_dir / "app_gui.py"
+        if not sorter_script.exists():
+            messagebox.showwarning(
+                "Invoice Sorter PDF non trovato",
+                f"Impossibile trovare {sorter_script}.",
+                parent=self,
+            )
+            return
+
+        cmd = [
+            sys.executable,
+            str(sorter_script),
+            "--mode", self._current_tipo_fattura,
+            "--source", str(source_dir),
+        ]
+        if csv_file and os.path.isfile(csv_file):
+            cmd.extend(["--csv", str(csv_file)])
+
+        try:
+            subprocess.Popen(cmd, cwd=str(sorter_dir))
+            self._append_log(f"Avviato Invoice Sorter PDF ({self._current_tipo_fattura}) su {source_dir}", "success")
+        except Exception as e:
+            messagebox.showerror("Errore Avvio Invoice Sorter PDF", str(e), parent=self)
 
     def _stop_process(self):
         self.cancel_event.set()
@@ -1807,6 +2166,19 @@ class UtilitaFattureApp(ctk.CTk):
         self._show_screen("login")
 
     def _on_window_close_request(self):
+        is_connected = bool(
+            (self.worker and self.worker.session and self.worker.session.is_logged_in)
+            or self.current_screen in ("choose_type", "results", "progress")
+        )
+        if is_connected:
+            messagebox.showwarning(
+                "Disconnessione necessaria",
+                "Impossibile chiudere l'applicazione mentre la sessione con l'Agenzia delle Entrate è attiva.\n\n"
+                "Effettua prima la disconnessione cliccando sul pulsante 'Disconnetti' in alto a destra.",
+                parent=self,
+            )
+            return
+
         if self.worker:
             try:
                 self.worker.stop()
