@@ -25,6 +25,7 @@ from core.browser_manager import (
     BrowserEngineInfo,
 )
 from core.config import LOG_DIR, log_to_file
+from core.mkt_converter import MktPdfConverter
 
 
 class AdeAuthenticationError(RuntimeError):
@@ -965,12 +966,14 @@ class AdeFattureSession:
         base_output_dir: str,
         subfolder_per_company: bool = True,
         subfolder_per_type: bool = True,
+        modello_pdf: str = "comp",
+        save_xml_too: bool = False,
     ) -> Dict[str, Any]:
         """
         Per ciascuna fattura selezionata:
-        1. Apre il dettaglio fattura (/cons/cons-web/fatture/dettaglio/...)
-        2. Clicca su 'Visualizza file fattura' (o gestisce eventuale download PDF diretto)
-        3. Salva il PDF nella cartella di destinazione
+        1. Scarica il file .xml / .xml.p7m dal portale AdE
+        2. Converte il file XML in PDF tramite il servizio mkt.it (MktPdfConverter)
+        3. Salva il PDF (ed eventualmente l'XML se richiesto) nella cartella di destinazione
         """
         self._check_cancel()
         if not self.is_alive:
@@ -988,34 +991,54 @@ class AdeFattureSession:
         out_root.mkdir(parents=True, exist_ok=True)
         downloaded_files: List[str] = []
         failed_items: List[str] = []
+        mkt = MktPdfConverter(log_callback=self.log)
 
-        for idx, inv in enumerate(invoices):
-            self._check_cancel()
-            num = inv.get("numero") or f"doc_{idx+1}"
-            dt_em = inv.get("data_emissione") or ""
-            id_sdi = inv.get("id_sdi") or ""
-            tipo_f = inv.get("tipo_fattura") or "Emessa"
+        try:
+            for idx, inv in enumerate(invoices):
+                self._check_cancel()
+                num = inv.get("numero") or f"doc_{idx+1}"
+                dt_em = inv.get("data_emissione") or ""
+                id_sdi = inv.get("id_sdi") or ""
+                tipo_f = inv.get("tipo_fattura") or "Emessa"
 
-            self.update_progress(
-                idx / total,
-                f"Scaricamento PDF ({idx + 1}/{total}): Fattura n. {num} del {dt_em}...",
-            )
-            self.log(f"[{idx + 1}/{total}] Elaborazione fattura {tipo_f} n. {num} del {dt_em} (SdI: {id_sdi})...", "info")
+                self.update_progress(
+                    idx / total,
+                    f"Conversione PDF ({idx + 1}/{total}): Fattura n. {num} del {dt_em}...",
+                )
+                self.log(f"[{idx + 1}/{total}] Elaborazione fattura {tipo_f} n. {num} del {dt_em} (SdI: {id_sdi})...", "info")
 
-            dest_dir = out_root / (f"Fatture_{tipo_f}" if subfolder_per_type else "")
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            pdf_name = sanitize_filename(f"Fattura_{tipo_f}_{num}_{dt_em}_{id_sdi}") + ".pdf"
-            dest_pdf = dest_dir / pdf_name
+                dest_dir = out_root / (f"Fatture_{tipo_f}" if subfolder_per_type else "")
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                base_stem = sanitize_filename(f"Fattura_{tipo_f}_{num}_{dt_em}_{id_sdi}")
+                dest_pdf = dest_dir / f"{base_stem}.pdf"
 
-            try:
-                self._apri_dettaglio_e_salva_pdf(inv, dest_pdf)
-                downloaded_files.append(str(dest_pdf))
-                self.log(f"PDF salvato: {dest_pdf.name}", "success")
-            except InterruptedError:
-                raise
-            except Exception as e:
-                failed_items.append(f"n. {num} ({dt_em}): {e}")
-                self.log(f"Errore scaricamento PDF fattura n. {num}: {e}", "error")
+                xml_path: Optional[Path] = None
+                try:
+                    xml_path = self._download_xml_via_ade(inv, dest_dir, base_stem)
+                    mkt.convert_xml_to_pdf(xml_path, dest_pdf, modello_pdf=modello_pdf)
+                    downloaded_files.append(str(dest_pdf))
+                    self.log(f"PDF convertito (mkt.it): {dest_pdf.name}", "success")
+                except InterruptedError:
+                    raise
+                except Exception as mkt_err:
+                    self.log(f"Conversione XML->PDF via mkt.it non riuscita ({mkt_err}); tento fallback da anteprima AdE...", "warning")
+                    try:
+                        self._apri_dettaglio_e_salva_pdf(inv, dest_pdf)
+                        downloaded_files.append(str(dest_pdf))
+                        self.log(f"PDF salvato (fallback AdE): {dest_pdf.name}", "success")
+                    except InterruptedError:
+                        raise
+                    except Exception as e:
+                        failed_items.append(f"n. {num} ({dt_em}): {e}")
+                        self.log(f"Errore scaricamento PDF fattura n. {num}: {e}", "error")
+                finally:
+                    if xml_path and xml_path.exists() and not save_xml_too:
+                        try:
+                            xml_path.unlink()
+                        except Exception:
+                            pass
+        finally:
+            mkt.close()
 
         self.update_progress(1.0, f"Completato: {len(downloaded_files)} PDF scaricati su {total}.")
         return {
@@ -1026,6 +1049,48 @@ class AdeFattureSession:
             "dest_dir": str(out_root),
         }
 
+    def _download_xml_via_ade(self, inv: Dict[str, Any], dest_dir: Path, base_stem: str) -> Path:
+        """
+        Scarica il file XML (o XML.P7M) della fattura tramite l'endpoint REST di cons-services.
+        """
+        href = (inv.get("dettaglio_href") or "").strip()
+        raw_fid = href.rstrip("/").split("/")[-1] if href else ""
+        # Negli URL /fatture/ricevute/0FPR..., il file_id API è senza lo zero iniziale (es. FPR...)
+        if raw_fid and raw_fid.startswith("0") and len(raw_fid) > 4 and not raw_fid[1].isdigit():
+            api_fid = raw_fid[1:]
+        else:
+            api_fid = raw_fid
+
+        if api_fid:
+            res = self.page.evaluate("""async (fid) => {
+                const headers = {};
+                ['x-appl', 'x-b2bcookie', 'x-token'].forEach(k => {
+                    const v = window.localStorage.getItem(k);
+                    if (v) headers[k] = v;
+                });
+                const url = `/cons/cons-services/rs/fatture/file/${fid}?v=${Date.now()}&tipoFile=FILE_FATTURA&download=1`;
+                const resp = await fetch(url, { headers, cache: 'no-store' });
+                if (resp.status !== 200) {
+                    return { ok: false, status: resp.status };
+                }
+                const disp = resp.headers.get('content-disposition') || '';
+                const buf = await resp.arrayBuffer();
+                const bytes = Array.from(new Uint8Array(buf));
+                return { ok: true, status: 200, disp, bytes };
+            }""", api_fid)
+
+            if res and res.get("ok") and res.get("bytes"):
+                disp = res.get("disp") or ""
+                ext = ".xml.p7m" if ".p7m" in disp.lower() else ".xml"
+                xml_path = dest_dir / f"{base_stem}{ext}"
+                with open(xml_path, "wb") as f:
+                    f.write(bytes(res["bytes"]))
+                return xml_path
+            elif res and res.get("status") == 404:
+                raise RuntimeError("Il file fattura è in corso di predisposizione su AdE (non ancora disponibile).")
+
+        raise RuntimeError("Impossibile scaricare il file XML direttamente dall'API AdE.")
+
     def _apri_dettaglio_e_salva_pdf(self, inv: Dict[str, Any], dest_pdf: Path):
         """Apre la scheda dettaglio della singola fattura e salva il PDF tramite 'Visualizza file fattura'."""
         tipo_clean = "ricevute" if "ricev" in (inv.get("tipo_fattura") or "").lower() else "emesse"
@@ -1034,17 +1099,28 @@ class AdeFattureSession:
         href = (inv.get("dettaglio_href") or "").strip()
         id_sdi = (inv.get("id_sdi") or "").strip()
 
-        # 1. Vai al dettaglio fattura
-        if href and ("dettaglio" in href.lower() or "/fatture/emesse/" in href.lower() or "/fatture/ricevute/" in href.lower()):
+        # 1. Vai al dettaglio fattura (preferisci il click sul link Angular in tabella per preservare lo stato SPA)
+        clicked = False
+        if href:
+            try:
+                link_loc = self.page.locator(f"a[href='{href}']:visible").first
+                if link_loc.count() > 0 and link_loc.is_visible():
+                    link_loc.click()
+                    clicked = True
+            except Exception:
+                pass
+
+        if not clicked and href and ("dettaglio" in href.lower() or "/fatture/emesse/" in href.lower() or "/fatture/ricevute/" in href.lower()):
             full_url = href if href.startswith("http") else f"https://ivaservizi.agenziaentrate.gov.it{href}"
             self.page.goto(full_url, wait_until="domcontentloaded", timeout=20000)
-        else:
+            clicked = True
+
+        if not clicked:
             if f"/fatture/{tipo_clean}" not in self.page.url.lower():
                 self.page.goto(list_url, wait_until="domcontentloaded", timeout=20000)
                 self._wait_network_idle(2000)
 
-            # Cerca la riga per id_sdi o numero fattura e clicca sull'icona dettaglio
-            clicked = False
+            # Cerca la riga per id_sdi o indice riga e clicca sull'icona dettaglio
             if id_sdi:
                 row_loc = self.page.locator("table tbody tr").filter(has_text=id_sdi).first
                 if row_loc.count() > 0:
@@ -1058,11 +1134,23 @@ class AdeFattureSession:
                 btn = row_loc.locator("a, button").last
                 btn.click()
 
-        # Attendi caricamento pagina dettaglio
+        # Attendi caricamento pagina dettaglio (o messaggio 'in corso di predisposizione')
         btn_visualizza = self.page.locator(
             "button:has-text('Visualizza file fattura'), a:has-text('Visualizza file fattura')"
         ).first
-        btn_visualizza.wait_for(state="visible", timeout=15000)
+        msg_predisp = self.page.locator("text=in corso di predisposizione").first
+
+        t_det = time.time()
+        while time.time() - t_det < 15.0:
+            self._check_cancel()
+            if btn_visualizza.is_visible():
+                break
+            if msg_predisp.is_visible():
+                raise RuntimeError("Il file fattura è in corso di predisposizione su AdE (disponibile entro 72 ore dalla consegna).")
+            time.sleep(0.25)
+
+        if not btn_visualizza.is_visible():
+            btn_visualizza.wait_for(state="visible", timeout=5000)
         self.page.wait_for_timeout(400)
 
         # 2. Clicca 'Visualizza file fattura' gestendo sia apertura popup/nuova scheda, sia download diretto, sia vista inline/modal
@@ -1115,8 +1203,8 @@ class AdeFattureSession:
                         pass
                 return
 
-            # Vista inline o modale nella pagina corrente
-            self.page.wait_for_timeout(700)
+            # Vista inline o modale ('Anteprima file fattura') nella pagina corrente
+            self.page.wait_for_timeout(800)
             # Verifica se il portale AdE ha mostrato un errore applicativo invece della fattura
             try:
                 err_banner = self.page.locator(".alert:has-text('Si è verificato un errore'), [role='alert']:has-text('Si è verificato un errore')").first
@@ -1126,7 +1214,8 @@ class AdeFattureSession:
                 raise
             except Exception:
                 pass
-            # Se c'è un iframe con la fattura renderizzata, stampa il contenuto dell'iframe o della pagina
+
+            # Se è presente un iframe con la fattura renderizzata, stampa quello
             iframe_loc = self.page.locator(".modal-body iframe, iframe").first
             if iframe_loc.count() > 0 and iframe_loc.is_visible():
                 src_url = iframe_loc.get_attribute("src") or ""
@@ -1139,6 +1228,39 @@ class AdeFattureSession:
                         return
                     finally:
                         pop.close()
+
+            # Se è aperta la modale 'Anteprima file fattura', estrai l'HTML della sola fattura senza backdrop/scrollbox
+            modal_html = self.page.evaluate("""() => {
+                const modal = document.querySelector('.modal.show, .modal[style*="display: block"], [role="dialog"]');
+                if (!modal) return null;
+                const body = modal.querySelector('.modal-body') || modal;
+                const styles = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
+                    .map(el => el.outerHTML).join('\\n');
+                // Clona il contenuto rimuovendo eventuali bottoni Stampa/Chiudi o limiti di altezza/scroll
+                const clone = body.cloneNode(true);
+                clone.querySelectorAll('button, .modal-footer').forEach(b => b.remove());
+                return `<!DOCTYPE html><html><head><meta charset="utf-8">${styles}
+                <style>
+                    html, body { background: #fff !important; margin: 0 !important; padding: 12px !important; overflow: visible !important; height: auto !important; }
+                    * { max-height: none !important; overflow: visible !important; }
+                </style></head><body>${clone.innerHTML}</body></html>`;
+            }""")
+            if modal_html:
+                pop = self.context.new_page()
+                try:
+                    pop.set_content(modal_html, wait_until="load")
+                    pop.wait_for_timeout(400)
+                    self._save_page_as_pdf(pop, dest_pdf)
+                finally:
+                    pop.close()
+                try:
+                    btn_chiudi = self.page.locator(".modal button:has-text('Chiudi'), [role='dialog'] button:has-text('Chiudi')").first
+                    if btn_chiudi.is_visible():
+                        btn_chiudi.click()
+                        self.page.wait_for_timeout(300)
+                except Exception:
+                    pass
+                return
 
             self._save_page_as_pdf(self.page, dest_pdf)
         finally:

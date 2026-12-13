@@ -180,7 +180,7 @@ class AnimatedProgressBar(tk.Canvas):
         self.delete("all")
         mode = ctk.get_appearance_mode()
         track_col = "#21262d" if mode == "Dark" else "#e2e8f0"
-        fill_col = "#38bdf8" if mode == "Dark" else "#004781"
+        fill_col = "#38bdf8" if mode == "Dark" else "#0d6e8a"
         self._round_rect(0, 0, self.bar_width, self.bar_height, self.radius, fill=track_col, outline="")
         fw = int(self.bar_width * self.curr_val)
         if fw > self.radius * 2:
@@ -190,7 +190,7 @@ class AnimatedProgressBar(tk.Canvas):
 
 
 class AdeTabSelector(ctk.CTkFrame):
-    """Selettore tab in stile istituzionale Agenzia delle Entrate."""
+    """Selettore tab con sottolineatura in stile Agenzia delle Entrate."""
 
     def __init__(self, master, values: List[str], command: Optional[Callable[[str], None]] = None, default_value: Optional[str] = None):
         super().__init__(master, fg_color="transparent")
@@ -198,19 +198,25 @@ class AdeTabSelector(ctk.CTkFrame):
         self.command = command
         self.active_value = default_value or values[0]
         self.buttons: Dict[str, ctk.CTkButton] = {}
+        self.lines: Dict[str, ctk.CTkFrame] = {}
 
         for i, val in enumerate(values):
             self.grid_columnconfigure(i, weight=1)
             btn = ctk.CTkButton(
                 self,
                 text=val,
-                height=36,
-                corner_radius=8,
-                font=ctk.CTkFont(size=12, weight="bold"),
+                height=34,
+                corner_radius=0,
+                fg_color="transparent",
+                hover_color=("#f1f5f9", "#21262d"),
+                font=ctk.CTkFont(size=13, weight="bold"),
                 command=lambda v=val: self._select(v),
             )
-            btn.grid(row=0, column=i, sticky="ew", padx=(0, 4) if i < len(values) - 1 else (4, 0))
+            btn.grid(row=0, column=i, sticky="ew")
+            line = ctk.CTkFrame(self, height=2, corner_radius=0)
+            line.grid(row=1, column=i, sticky="ew")
             self.buttons[val] = btn
+            self.lines[val] = line
 
         self._refresh_styles()
 
@@ -230,21 +236,13 @@ class AdeTabSelector(ctk.CTkFrame):
 
     def _refresh_styles(self):
         for val, btn in self.buttons.items():
+            line = self.lines[val]
             if val == self.active_value:
-                btn.configure(
-                    fg_color="#004781",
-                    hover_color="#003366",
-                    text_color="#ffffff",
-                    border_width=0,
-                )
+                btn.configure(text_color=("#0f2e42", "#38bdf8"))
+                line.configure(fg_color=("#0d6e8a", "#38bdf8"), height=2)
             else:
-                btn.configure(
-                    fg_color=("#f1f5f9", "#21262d"),
-                    hover_color=("#e2e8f0", "#30363d"),
-                    text_color=("#334155", "#cbd5e1"),
-                    border_width=1,
-                    border_color=("#cbd5e1", "#30363d"),
-                )
+                btn.configure(text_color=("#64748b", "#94a3b8"))
+                line.configure(fg_color=("#e2e8f0", "#30363d"), height=1)
 
 
 class UserSelectorDialog(ctk.CTkToplevel):
@@ -252,8 +250,9 @@ class UserSelectorDialog(ctk.CTkToplevel):
 
     def __init__(self, master, users: List[Dict[str, Any]], on_select: Callable[[Dict[str, Any]], None]):
         super().__init__(master)
-        self.title("Seleziona Utenza da Elenco")
-        self.geometry("620x460")
+        self.title(f"👥 Seleziona Utente — {APP_NAME}")
+        self.geometry("760x510")
+        self.minsize(640, 420)
         self.transient(master)
         self.grab_set()
         apply_window_icon(self)
@@ -261,26 +260,116 @@ class UserSelectorDialog(ctk.CTkToplevel):
         self.users = users
         self.on_select = on_select
         self.filtered_users = list(users)
+        self.var_show_clear = ctk.BooleanVar(value=False)
 
         self._build_ui()
+        self.bind("<Return>", lambda e: self._confirm_selection())
+        self.bind("<Escape>", lambda e: self.destroy())
 
     def _build_ui(self):
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=1)
 
-        top = ctk.CTkFrame(self, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
-        top.grid_columnconfigure(0, weight=1)
+        # Header
+        hdr = ctk.CTkFrame(self, fg_color="transparent")
+        hdr.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 8))
+        ctk.CTkLabel(hdr, text="👥", font=ctk.CTkFont(size=24)).pack(side="left", padx=(0, 12))
+        hdr_txt = ctk.CTkFrame(hdr, fg_color="transparent")
+        hdr_txt.pack(side="left", fill="x")
+        ctk.CTkLabel(
+            hdr_txt,
+            text="Seleziona Utente per Login Rapido",
+            font=ctk.CTkFont(size=16, weight="bold"),
+            text_color=("#0f172a", "#f8fafc"),
+        ).pack(anchor="w")
+        self.lbl_count = ctk.CTkLabel(
+            hdr_txt,
+            text=f"Visualizzati {len(self.users)} di {len(self.users)} utenti totali.",
+            font=ctk.CTkFont(size=11),
+            text_color=("#0d6e8a", "#38bdf8"),
+        )
+        self.lbl_count.pack(anchor="w")
 
-        self.entry_search = ctk.CTkEntry(top, placeholder_text="Cerca per nominativo o Codice Fiscale...", height=34)
-        self.entry_search.grid(row=0, column=0, sticky="ew")
+        # Search bar
+        self.entry_search = ctk.CTkEntry(
+            self,
+            placeholder_text="🔍  Cerca per Cognome, Nome, Codice Fiscale o P.IVA...",
+            height=36,
+            corner_radius=8,
+        )
+        self.entry_search.grid(row=1, column=0, sticky="ew", padx=20, pady=(4, 10))
         self.entry_search.bind("<KeyRelease>", lambda e: self._filter())
         self.after(100, self.entry_search.focus_set)
 
-        list_frame = ctk.CTkScrollableFrame(self)
-        list_frame.grid(row=1, column=0, sticky="nsew", padx=16, pady=6)
-        list_frame.grid_columnconfigure(0, weight=1)
-        self.list_frame = list_frame
+        # Tabella Treeview 5 colonne
+        tbl_frame = ctk.CTkFrame(
+            self,
+            corner_radius=8,
+            fg_color=("#ffffff", "#161b22"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        tbl_frame.grid(row=2, column=0, sticky="nsew", padx=20, pady=(0, 10))
+        tbl_frame.grid_columnconfigure(0, weight=1)
+        tbl_frame.grid_rowconfigure(0, weight=1)
+
+        cols = ("nominativo", "cf", "pin", "pwd", "stato")
+        self.tree_users = ttk.Treeview(tbl_frame, columns=cols, show="headings", selectmode="browse")
+        self.tree_users.heading("nominativo", text="Nominativo / Ragione Sociale")
+        self.tree_users.heading("cf", text="Codice Fiscale / P.IVA")
+        self.tree_users.heading("pin", text="PIN Fisconline")
+        self.tree_users.heading("pwd", text="Password")
+        self.tree_users.heading("stato", text="Stato")
+
+        self.tree_users.column("nominativo", width=230, anchor="w")
+        self.tree_users.column("cf", width=155, anchor="center")
+        self.tree_users.column("pin", width=110, anchor="center")
+        self.tree_users.column("pwd", width=100, anchor="center")
+        self.tree_users.column("stato", width=95, anchor="center")
+
+        vsb = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.tree_users.yview)
+        self.tree_users.configure(yscrollcommand=vsb.set)
+        self.tree_users.grid(row=0, column=0, sticky="nsew", padx=(2, 0), pady=2)
+        vsb.grid(row=0, column=1, sticky="ns", pady=2, padx=(0, 2))
+
+        self.tree_users.bind("<Double-1>", lambda e: self._confirm_selection())
+
+        # Bottom bar
+        btm = ctk.CTkFrame(self, fg_color="transparent")
+        btm.grid(row=3, column=0, sticky="ew", padx=20, pady=(2, 16))
+
+        ctk.CTkCheckBox(
+            btm,
+            text="Mostra credenziali in chiaro",
+            variable=self.var_show_clear,
+            font=ctk.CTkFont(size=12),
+            command=self._render_list,
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            btm,
+            text="✕  Annulla",
+            width=100,
+            height=34,
+            corner_radius=8,
+            fg_color=("#e2e8f0", "#21262d"),
+            hover_color=("#cbd5e1", "#30363d"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self.destroy,
+        ).pack(side="right", padx=(8, 0))
+
+        ctk.CTkButton(
+            btm,
+            text="✓  Seleziona e Compila (Invio)",
+            width=210,
+            height=34,
+            corner_radius=8,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#0d6e8a",
+            hover_color="#095268",
+            text_color="#ffffff",
+            command=self._confirm_selection,
+        ).pack(side="right")
 
         self._render_list()
 
@@ -293,33 +382,54 @@ class UserSelectorDialog(ctk.CTkToplevel):
                 u for u in self.users
                 if q in u.get("nominativo", "").lower() or q in u.get("cf", "").lower()
             ]
+        self.lbl_count.configure(text=f"Visualizzati {len(self.filtered_users)} di {len(self.users)} utenti totali.")
         self._render_list()
 
     def _render_list(self):
-        for w in self.list_frame.winfo_children():
-            w.destroy()
+        for iid in self.tree_users.get_children():
+            self.tree_users.delete(iid)
 
-        if not self.filtered_users:
-            ctk.CTkLabel(self.list_frame, text="Nessuna utenza trovata.", text_color="#64748b").pack(pady=20)
-            return
+        show_clear = self.var_show_clear.get()
+        for idx, u in enumerate(self.filtered_users):
+            pin_raw = u.get("pin", "")
+            pwd_raw = u.get("password", "")
+            has_pin = bool(pin_raw)
+            has_pwd = bool(pwd_raw)
 
-        for u in self.filtered_users[:120]:
-            label = f"{u.get('nominativo', '')}  —  {u.get('cf', '')}"
-            btn = ctk.CTkButton(
-                self.list_frame,
-                text=label,
-                anchor="w",
-                height=34,
-                fg_color=("#f8fafc", "#1e293b"),
-                hover_color=("#e0f2fe", "#0f3460"),
-                text_color=("#0f172a", "#f8fafc"),
-                command=lambda user=u: self._choose(user),
+            if show_clear:
+                pin_disp = pin_raw or "—"
+                pwd_disp = pwd_raw or "—"
+            else:
+                pin_disp = ("•" * max(0, len(pin_raw) - 4) + pin_raw[-4:]) if has_pin else "—"
+                pwd_disp = "••••••••" if has_pwd else "—"
+
+            if has_pin and has_pwd:
+                stato = "Completo"
+            elif has_pin:
+                stato = "Solo PIN"
+            else:
+                stato = "Incompleto"
+
+            self.tree_users.insert(
+                "",
+                "end",
+                iid=str(idx),
+                values=(u.get("nominativo", ""), u.get("cf", ""), pin_disp, pwd_disp, stato),
             )
-            btn.pack(fill="x", pady=2)
 
-    def _choose(self, user: Dict[str, Any]):
-        self.on_select(user)
-        self.destroy()
+        children = self.tree_users.get_children()
+        if children:
+            self.tree_users.selection_set(children[0])
+            self.tree_users.focus(children[0])
+
+    def _confirm_selection(self):
+        sel = self.tree_users.selection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self.filtered_users):
+            self.on_select(self.filtered_users[idx])
+            self.destroy()
 
 
 class CompanySelectorDialog(ctk.CTkToplevel):
@@ -419,6 +529,20 @@ class SettingsDialog(ctk.CTkToplevel):
             variable=self.var_sub_type,
         ).pack(anchor="w", pady=4)
 
+        self.var_save_xml = ctk.BooleanVar(value=bool(self.config_data.get("save_xml_too", False)))
+        ctk.CTkCheckBox(
+            scroll,
+            text="Conserva anche il file .xml / .p7m originale accanto al PDF",
+            variable=self.var_save_xml,
+        ).pack(anchor="w", pady=4)
+
+        row_mkt = ctk.CTkFrame(scroll, fg_color="transparent")
+        row_mkt.pack(fill="x", pady=6)
+        ctk.CTkLabel(row_mkt, text="Modello PDF (MKT.it):", width=180, anchor="w").pack(side="left")
+        curr_model_label = "Formato Ministeriale" if self.config_data.get("mkt_pdf_model") == "mini" else "Formato Compatto"
+        self.var_mkt_model = ctk.StringVar(value=curr_model_label)
+        ctk.CTkOptionMenu(row_mkt, values=["Formato Compatto", "Formato Ministeriale"], variable=self.var_mkt_model).pack(side="left")
+
         # Cartella Output
         ctk.CTkLabel(scroll, text="Cartella Base Salvataggio PDF:", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(12, 4))
         row_out = ctk.CTkFrame(scroll, fg_color="transparent")
@@ -483,6 +607,8 @@ class SettingsDialog(ctk.CTkToplevel):
         self.config_data["headless"] = self.var_headless.get()
         self.config_data["subfolder_per_company"] = self.var_sub_comp.get()
         self.config_data["subfolder_per_type"] = self.var_sub_type.get()
+        self.config_data["save_xml_too"] = self.var_save_xml.get()
+        self.config_data["mkt_pdf_model"] = "mini" if "ministeriale" in self.var_mkt_model.get().lower() else "comp"
         self.config_data["output_dir"] = self.entry_out.get().strip() or str(Path.home() / "Documents" / "Fatture_AdE")
         self.config_data["credentials_excel_path"] = self.entry_xls.get().strip()
         self.config_data["custom_browser_path"] = self.entry_browser.get().strip()
@@ -563,26 +689,26 @@ class UtilitaFattureApp(ctk.CTk):
         self.grid_rowconfigure(1, weight=1)
         self.grid_rowconfigure(2, weight=0)
 
-        # 1. TOP BAR ISTITUZIONALE (#003366)
-        self.top_bar = ctk.CTkFrame(self, height=46, corner_radius=0, fg_color="#003366")
+        # 1. TOP BAR ISTITUZIONALE DEEP PETROL (#0f2e42)
+        self.top_bar = ctk.CTkFrame(self, height=48, corner_radius=0, fg_color="#0f2e42")
         self.top_bar.grid(row=0, column=0, sticky="ew")
         self.top_bar.pack_propagate(False)
 
-        logo_path = get_asset_path("sctechnologies_header_blue.png")
+        logo_path = get_asset_path("header_fatture_logo.png")
         if os.path.exists(logo_path):
             self.header_logo_img = ctk.CTkImage(
                 light_image=Image.open(logo_path),
                 dark_image=Image.open(logo_path),
-                size=(181, 32),
+                size=(233, 40),
             )
-            ctk.CTkLabel(self.top_bar, image=self.header_logo_img, text="").pack(side="left", padx=(20, 12), pady=7)
-
-        ctk.CTkLabel(
-            self.top_bar,
-            text=f"|  {APP_NAME}",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="#e2e8f0",
-        ).pack(side="left", pady=7)
+            ctk.CTkLabel(self.top_bar, image=self.header_logo_img, text="").pack(side="left", padx=(18, 12), pady=4)
+        else:
+            ctk.CTkLabel(
+                self.top_bar,
+                text=APP_NAME,
+                font=ctk.CTkFont(size=15, weight="bold"),
+                text_color="#ffffff",
+            ).pack(side="left", padx=20, pady=8)
 
         self.header_right = ctk.CTkFrame(self.top_bar, fg_color="transparent")
         self.header_right.pack(side="right", padx=16, pady=9)
@@ -614,14 +740,13 @@ class UtilitaFattureApp(ctk.CTk):
             height=28,
             corner_radius=6,
             font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color="#004781",
-            hover_color="#002244",
+            fg_color="#0d6e8a",
+            hover_color="#095268",
             border_width=1,
             border_color="#38bdf8",
             text_color="#ffffff",
             command=self._open_settings,
         )
-        self.btn_header_settings.pack(side="right", padx=(8, 0))
 
         # 2. MAIN CONTAINER
         self.main_container = ctk.CTkFrame(self, fg_color="transparent")
@@ -633,17 +758,17 @@ class UtilitaFattureApp(ctk.CTk):
         self._build_screen_progress()
         self._build_screen_results()
 
-        # 3. FOOTER BAR ISTITUZIONALE (#003366)
-        self.footer_bar = ctk.CTkFrame(self, height=30, corner_radius=0, fg_color="#003366")
+        # 3. FOOTER BAR ISTITUZIONALE (#0f2e42)
+        self.footer_bar = ctk.CTkFrame(self, height=28, corner_radius=0, fg_color="#0f2e42")
         self.footer_bar.grid(row=2, column=0, sticky="ew")
         self.footer_bar.pack_propagate(False)
 
         ctk.CTkLabel(
             self.footer_bar,
-            text=f"© SC Technologies — {APP_NAME} v{APP_VERSION}  |  Automazione Consultazione & PDF Fatture Agenzia delle Entrate",
+            text=f"{APP_NAME} v{APP_VERSION}  •  Sviluppato da SC Technologies",
             font=ctk.CTkFont(size=11),
             text_color="#cbd5e1",
-        ).pack(side="left", padx=20)
+        ).pack(side="right", padx=20)
 
     def _build_screen_login(self):
         self.screen_login = ctk.CTkFrame(self.main_container, fg_color="transparent")
@@ -688,18 +813,18 @@ class UtilitaFattureApp(ctk.CTk):
         )
         self.seg_login_mode.pack(fill="x", padx=34, pady=(20, 0))
 
-        # --- Card Fisconline / Entratel ---
+        # --- Card Fisconline / Entratel (stile pulito come screenshot) ---
         self.card_fisconline = ctk.CTkFrame(login_card, fg_color="transparent")
-        self.card_fisconline.pack(fill="x", padx=34, pady=(14, 24))
+        self.card_fisconline.pack(fill="x", padx=32, pady=(14, 26))
 
         ctk.CTkLabel(
             self.card_fisconline,
             text="Accedi con le credenziali dell'Agenzia delle Entrate (Fisconline o Entratel).",
             font=ctk.CTkFont(size=12),
             text_color=("#475569", "#94a3b8"),
-            wraplength=410,
+            wraplength=400,
             justify="left",
-        ).pack(anchor="w", pady=(0, 12))
+        ).pack(anchor="w", pady=(0, 14))
 
         # Banner errore login
         self.login_error_box = ctk.CTkFrame(
@@ -720,72 +845,110 @@ class UtilitaFattureApp(ctk.CTk):
         self.lbl_login_error_msg.pack(anchor="w", padx=12, pady=8)
 
         # Campo CF
-        row_cf_lbl = ctk.CTkFrame(self.card_fisconline, fg_color="transparent")
-        row_cf_lbl.pack(fill="x", pady=(4, 2))
-        ctk.CTkLabel(row_cf_lbl, text="Codice Fiscale / Nome utente:", font=ctk.CTkFont(size=12, weight="bold")).pack(side="left")
-        self.btn_pick_user = ctk.CTkButton(
-            row_cf_lbl,
-            text="📋 Elenco (Ctrl+A)",
-            width=110,
-            height=22,
-            font=ctk.CTkFont(size=10, weight="bold"),
-            fg_color=("#f1f5f9", "#21262d"),
-            text_color=("#334155", "#cbd5e1"),
-            command=self._open_user_selector,
-        )
-        self.btn_pick_user.pack(side="right")
+        ctk.CTkLabel(
+            self.card_fisconline,
+            text="Codice Fiscale / Nome Utente:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).pack(anchor="w", pady=(0, 4))
 
-        self.entry_cf = ctk.CTkEntry(self.card_fisconline, width=412, height=36, placeholder_text="Es. RSSMRA80A01H501U")
-        self.entry_cf.pack(fill="x", pady=(0, 8))
+        self.entry_cf = ctk.CTkEntry(
+            self.card_fisconline,
+            width=400,
+            height=40,
+            corner_radius=8,
+            placeholder_text="Codice Fiscale",
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        self.entry_cf.pack(fill="x", pady=(0, 12))
         if self.config.get("cf"):
             self.entry_cf.insert(0, self.config["cf"])
 
-        # Password & PIN
-        row_creds = ctk.CTkFrame(self.card_fisconline, fg_color="transparent")
-        row_creds.pack(fill="x", pady=(0, 8))
-        row_creds.grid_columnconfigure(0, weight=1)
-        row_creds.grid_columnconfigure(1, weight=1)
+        # Password con pulsante mostra/nascondi
+        ctk.CTkLabel(
+            self.card_fisconline,
+            text="Password:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).pack(anchor="w", pady=(0, 4))
 
-        ctk.CTkLabel(row_creds, text="Password:", font=ctk.CTkFont(size=12, weight="bold")).grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(row_creds, text="PIN:", font=ctk.CTkFont(size=12, weight="bold")).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        row_pwd = ctk.CTkFrame(self.card_fisconline, fg_color="transparent")
+        row_pwd.pack(fill="x", pady=(0, 12))
+        row_pwd.grid_columnconfigure(0, weight=1)
 
-        self.entry_password = ctk.CTkEntry(row_creds, height=36, show="•", placeholder_text="Password")
-        self.entry_password.grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        self.entry_password = ctk.CTkEntry(
+            row_pwd,
+            height=40,
+            corner_radius=8,
+            show="•",
+            placeholder_text="Password Fisconline",
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        self.entry_password.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         if self.config.get("password"):
             self.entry_password.insert(0, self.config["password"])
 
-        self.entry_pin = ctk.CTkEntry(row_creds, height=36, show="•", placeholder_text="PIN")
-        self.entry_pin.grid(row=1, column=1, sticky="ew", padx=(4, 0))
+        self._pwd_visible = False
+        self.btn_toggle_pwd = ctk.CTkButton(
+            row_pwd,
+            text="👁",
+            width=40,
+            height=40,
+            corner_radius=8,
+            fg_color=("#f8fafc", "#21262d"),
+            hover_color=("#e2e8f0", "#30363d"),
+            text_color=("#475569", "#cbd5e1"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+            command=self._toggle_pwd_visibility,
+        )
+        self.btn_toggle_pwd.grid(row=0, column=1)
+
+        # PIN con pulsante mostra/nascondi
+        ctk.CTkLabel(
+            self.card_fisconline,
+            text="Codice PIN Fisconline:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).pack(anchor="w", pady=(0, 4))
+
+        row_pin = ctk.CTkFrame(self.card_fisconline, fg_color="transparent")
+        row_pin.pack(fill="x", pady=(0, 18))
+        row_pin.grid_columnconfigure(0, weight=1)
+
+        self.entry_pin = ctk.CTkEntry(
+            row_pin,
+            height=40,
+            corner_radius=8,
+            show="•",
+            placeholder_text="PIN Fisconline / Entratel",
+            border_color=("#cbd5e1", "#30363d"),
+        )
+        self.entry_pin.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         if self.config.get("pin"):
             self.entry_pin.insert(0, self.config["pin"])
 
-        # P.IVA target opzionale
-        ctk.CTkLabel(
-            self.card_fisconline,
-            text="Partita IVA Azienda (opzionale, se Incaricato):",
-            font=ctk.CTkFont(size=12, weight="bold"),
-        ).pack(anchor="w", pady=(2, 2))
-        self.entry_piva = ctk.CTkEntry(self.card_fisconline, height=34, placeholder_text="Es. 06547940723 (lascia vuoto per scelta automatica)")
-        self.entry_piva.pack(fill="x", pady=(0, 10))
-        if self.config.get("piva"):
-            self.entry_piva.insert(0, self.config["piva"])
-
-        self.var_save_creds = ctk.BooleanVar(value=bool(self.config.get("save_credentials", True)))
-        ctk.CTkCheckBox(
-            self.card_fisconline,
-            text="Ricorda credenziali su questo computer",
-            variable=self.var_save_creds,
-            font=ctk.CTkFont(size=12),
-        ).pack(anchor="w", pady=(0, 14))
+        self._pin_visible = False
+        self.btn_toggle_pin = ctk.CTkButton(
+            row_pin,
+            text="👁",
+            width=40,
+            height=40,
+            corner_radius=8,
+            fg_color=("#f8fafc", "#21262d"),
+            hover_color=("#e2e8f0", "#30363d"),
+            text_color=("#475569", "#cbd5e1"),
+            border_width=1,
+            border_color=("#cbd5e1", "#30363d"),
+            command=self._toggle_pin_visibility,
+        )
+        self.btn_toggle_pin.grid(row=0, column=1)
 
         self.btn_login = ctk.CTkButton(
             self.card_fisconline,
-            text="Accedi ad Agenzia delle Entrate",
+            text="Accedi",
             height=42,
             corner_radius=8,
             font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color="#004781",
-            hover_color="#003366",
+            fg_color="#0d6e8a",
+            hover_color="#095268",
             command=self._start_login_process,
         )
         self.btn_login.pack(fill="x")
@@ -807,8 +970,8 @@ class UtilitaFattureApp(ctk.CTk):
             height=42,
             corner_radius=8,
             font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color="#004781",
-            hover_color="#003366",
+            fg_color="#0d6e8a",
+            hover_color="#095268",
             command=self._start_login_process_cns,
         )
         self.btn_login_cns.pack(fill="x", pady=(0, 10))
@@ -940,7 +1103,7 @@ class UtilitaFattureApp(ctk.CTk):
             top_bar,
             text="🏢 Utenza Attiva: Rilevamento...",
             font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=("#003366", "#38bdf8"),
+            text_color=("#0f2e42", "#38bdf8"),
         )
         self.lbl_active_company.grid(row=0, column=0, padx=14, pady=10, sticky="w")
 
@@ -1049,8 +1212,8 @@ class UtilitaFattureApp(ctk.CTk):
             text="🔍 Carica / Aggiorna Fatture",
             height=34,
             font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color="#004781",
-            hover_color="#003366",
+            fg_color="#0d6e8a",
+            hover_color="#095268",
             command=self._reload_invoices_period,
         )
         self.btn_search_invoices.pack(fill="x", pady=(0, 6))
@@ -1198,7 +1361,15 @@ class UtilitaFattureApp(ctk.CTk):
         sel_bg = "#004781"
         style.configure("Treeview", background=bg, foreground=fg, fieldbackground=bg, rowheight=28, font=("Segoe UI", 10))
         style.configure("Treeview.Heading", background=head_bg, foreground=fg, font=("Segoe UI", 10, "bold"), relief="flat")
-        style.map("Treeview", background=[("selected", sel_bg)], foreground=[("selected", "#ffffff")])
+        style.map("Treeview", background=[("selected", "#0d6e8a")], foreground=[("selected", "#ffffff")])
+
+    def _toggle_pwd_visibility(self):
+        self._pwd_visible = not getattr(self, "_pwd_visible", False)
+        self.entry_password.configure(show="" if self._pwd_visible else "•")
+
+    def _toggle_pin_visibility(self):
+        self._pin_visible = not getattr(self, "_pin_visible", False)
+        self.entry_pin.configure(show="" if self._pin_visible else "•")
 
     def _show_screen(self, name: str):
         self.current_screen = name
@@ -1208,13 +1379,16 @@ class UtilitaFattureApp(ctk.CTk):
         if name == "login":
             self.screen_login.grid(row=0, column=0, sticky="nsew")
             self.btn_header_logout.pack_forget()
+            self.btn_header_settings.pack_forget()
             self.big_spinner.stop()
         elif name == "progress":
             self.screen_progress.grid(row=0, column=0, sticky="nsew")
+            self.btn_header_settings.pack_forget()
             self.big_spinner.start()
         elif name == "results":
             self.screen_results.grid(row=0, column=0, sticky="nsew")
             self.btn_header_logout.pack(side="right")
+            self.btn_header_settings.pack(side="right", padx=(0, 8))
             self.big_spinner.stop()
 
     def _set_initial_focus(self):
@@ -1358,7 +1532,7 @@ class UtilitaFattureApp(ctk.CTk):
         cf = self.entry_cf.get().strip().upper()
         pwd = self.entry_password.get()
         pin = self.entry_pin.get().strip()
-        piva = self.entry_piva.get().strip()
+        piva = self.config.get("piva", "").strip()
 
         if not cf or not pwd or not pin:
             self.lbl_login_error_msg.configure(text="Inserisci Codice Fiscale, Password e PIN per accedere.")
@@ -1369,15 +1543,14 @@ class UtilitaFattureApp(ctk.CTk):
         self.config["cf"] = cf
         self.config["password"] = pwd
         self.config["pin"] = pin
-        self.config["piva"] = piva
-        self.config["save_credentials"] = self.var_save_creds.get()
+        self.config["save_credentials"] = True
         save_config(self.config)
 
         self._launch_connection_task(use_cns=False, cf=cf, pwd=pwd, pin=pin, piva=piva)
 
     def _start_login_process_cns(self):
         self.login_error_box.pack_forget()
-        piva = self.entry_piva.get().strip()
+        piva = self.config.get("piva", "").strip()
         self._launch_connection_task(use_cns=True, cf="", pwd="", pin="", piva=piva)
 
     def _launch_connection_task(self, use_cns: bool, cf: str, pwd: str, pin: str, piva: str):
@@ -1577,6 +1750,8 @@ class UtilitaFattureApp(ctk.CTk):
         out_dir = self.entry_out_dir.get().strip() or self.config.get("output_dir", "")
         sub_comp = bool(self.config.get("subfolder_per_company", True))
         sub_type = bool(self.config.get("subfolder_per_type", True))
+        modello_pdf = str(self.config.get("mkt_pdf_model", "comp"))
+        save_xml_too = bool(self.config.get("save_xml_too", False))
 
         self.is_busy = True
         self.cancel_event.clear()
@@ -1588,6 +1763,8 @@ class UtilitaFattureApp(ctk.CTk):
                 base_output_dir=out_dir,
                 subfolder_per_company=sub_comp,
                 subfolder_per_type=sub_type,
+                modello_pdf=modello_pdf,
+                save_xml_too=save_xml_too,
             )
 
         def _on_ok(res):

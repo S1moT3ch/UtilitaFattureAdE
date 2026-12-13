@@ -5,7 +5,7 @@
   "save_credentials": true,
   "piva": "",
   "tipo_utenza": "Incaricato",
-  "headless": false,
+  "headless": true,
   "output_dir": "C:\\Users\\canto\\Documents\\Fatture_AdE",
   "subfolder_per_company": true,
   "subfolder_per_type": true,
@@ -13,5 +13,7 @@
   "enforce_excel_users_only": false,
   "appearance_mode": "Light",
   "log_retention_days": 15,
-  "custom_browser_path": ""
+  "custom_browser_path": "",
+  "mkt_pdf_model": "comp",
+  "save_xml_too": false
 }

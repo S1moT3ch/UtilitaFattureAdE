@@ -207,7 +207,7 @@ DEFAULT_CONFIG = {
     "save_credentials": True,
     "piva": "",
     "tipo_utenza": "Incaricato",
-    "headless": False,
+    "headless": True,
     "output_dir": str(Path.home() / "Documents" / "Fatture_AdE"),
     "subfolder_per_company": True,
     "subfolder_per_type": True,
@@ -216,6 +216,8 @@ DEFAULT_CONFIG = {
     "appearance_mode": "Light",
     "log_retention_days": 15,
     "custom_browser_path": "",
+    "mkt_pdf_model": "comp",
+    "save_xml_too": False,
 }
 
 
@@ -270,7 +272,7 @@ def save_config(config: dict) -> bool:
         "save_credentials": save_cred,
         "piva": config.get("piva", ""),
         "tipo_utenza": config.get("tipo_utenza", "Incaricato"),
-        "headless": config.get("headless", False),
+        "headless": config.get("headless", True),
         "output_dir": config.get("output_dir", str(Path.home() / "Documents" / "Fatture_AdE")),
         "subfolder_per_company": config.get("subfolder_per_company", True),
         "subfolder_per_type": config.get("subfolder_per_type", True),
@@ -279,6 +281,8 @@ def save_config(config: dict) -> bool:
         "appearance_mode": config.get("appearance_mode", "Light"),
         "log_retention_days": int(config.get("log_retention_days", 15)),
         "custom_browser_path": config.get("custom_browser_path", ""),
+        "mkt_pdf_model": config.get("mkt_pdf_model", "comp"),
+        "save_xml_too": bool(config.get("save_xml_too", False)),
     })
 
     targets = _get_all_config_targets()
