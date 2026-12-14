@@ -1855,25 +1855,36 @@ class UtilitaFattureApp(ctk.CTk):
         """Avvia InvoiceSorterPDF precaricando modalità (emesse/ricevute), cartella XML e CSV."""
         sorter_dir = Path(r"d:\SIMONE\Sites\InvoiceSorterPDF")
         sorter_script = sorter_dir / "app_gui.py"
-        if not sorter_script.exists():
-            messagebox.showwarning(
-                "Invoice Sorter PDF non trovato",
-                f"Impossibile trovare {sorter_script}.",
-                parent=self,
-            )
-            return
-
-        cmd = [
-            sys.executable,
-            str(sorter_script),
-            "--mode", self._current_tipo_fattura,
-            "--source", str(source_dir),
+        installed_exes = [
+            Path(r"C:\Program Files (x86)\InvoiceSorterPDF\InvoiceSorterPDF.exe"),
+            Path(r"C:\Program Files\InvoiceSorterPDF\InvoiceSorterPDF.exe"),
         ]
+
+        extra_args = ["--mode", self._current_tipo_fattura, "--source", str(source_dir)]
         if csv_file and os.path.isfile(csv_file):
-            cmd.extend(["--csv", str(csv_file)])
+            extra_args.extend(["--csv", str(csv_file)])
+
+        if not getattr(sys, "frozen", False) and sorter_script.exists():
+            cmd = [sys.executable, str(sorter_script)] + extra_args
+            cwd = str(sorter_dir)
+        else:
+            exe_found = next((p for p in installed_exes if p.exists()), None)
+            if exe_found:
+                cmd = [str(exe_found)] + extra_args
+                cwd = str(exe_found.parent)
+            elif sorter_script.exists():
+                cmd = ["python", str(sorter_script)] + extra_args
+                cwd = str(sorter_dir)
+            else:
+                messagebox.showwarning(
+                    "Invoice Sorter PDF non trovato",
+                    f"Impossibile trovare {sorter_script} o l'eseguibile installato.",
+                    parent=self,
+                )
+                return
 
         try:
-            subprocess.Popen(cmd, cwd=str(sorter_dir))
+            subprocess.Popen(cmd, cwd=cwd)
             self._append_log(f"Avviato Invoice Sorter PDF ({self._current_tipo_fattura}) su {source_dir}", "success")
         except Exception as e:
             messagebox.showerror("Errore Avvio Invoice Sorter PDF", str(e), parent=self)
@@ -1925,25 +1936,36 @@ class UtilitaFattureApp(ctk.CTk):
         """Avvia InvoiceSorterPDF precaricando modalità (emesse/ricevute), cartella XML e CSV."""
         sorter_dir = Path(r"d:\SIMONE\Sites\InvoiceSorterPDF")
         sorter_script = sorter_dir / "app_gui.py"
-        if not sorter_script.exists():
-            messagebox.showwarning(
-                "Invoice Sorter PDF non trovato",
-                f"Impossibile trovare {sorter_script}.",
-                parent=self,
-            )
-            return
-
-        cmd = [
-            sys.executable,
-            str(sorter_script),
-            "--mode", self._current_tipo_fattura,
-            "--source", str(source_dir),
+        installed_exes = [
+            Path(r"C:\Program Files (x86)\InvoiceSorterPDF\InvoiceSorterPDF.exe"),
+            Path(r"C:\Program Files\InvoiceSorterPDF\InvoiceSorterPDF.exe"),
         ]
+
+        extra_args = ["--mode", self._current_tipo_fattura, "--source", str(source_dir)]
         if csv_file and os.path.isfile(csv_file):
-            cmd.extend(["--csv", str(csv_file)])
+            extra_args.extend(["--csv", str(csv_file)])
+
+        if not getattr(sys, "frozen", False) and sorter_script.exists():
+            cmd = [sys.executable, str(sorter_script)] + extra_args
+            cwd = str(sorter_dir)
+        else:
+            exe_found = next((p for p in installed_exes if p.exists()), None)
+            if exe_found:
+                cmd = [str(exe_found)] + extra_args
+                cwd = str(exe_found.parent)
+            elif sorter_script.exists():
+                cmd = ["python", str(sorter_script)] + extra_args
+                cwd = str(sorter_dir)
+            else:
+                messagebox.showwarning(
+                    "Invoice Sorter PDF non trovato",
+                    f"Impossibile trovare {sorter_script} o l'eseguibile installato.",
+                    parent=self,
+                )
+                return
 
         try:
-            subprocess.Popen(cmd, cwd=str(sorter_dir))
+            subprocess.Popen(cmd, cwd=cwd)
             self._append_log(f"Avviato Invoice Sorter PDF ({self._current_tipo_fattura}) su {source_dir}", "success")
         except Exception as e:
             messagebox.showerror("Errore Avvio Invoice Sorter PDF", str(e), parent=self)
@@ -2126,25 +2148,36 @@ class UtilitaFattureApp(ctk.CTk):
         """Avvia InvoiceSorterPDF precaricando modalità (emesse/ricevute), cartella XML e CSV."""
         sorter_dir = Path(r"d:\SIMONE\Sites\InvoiceSorterPDF")
         sorter_script = sorter_dir / "app_gui.py"
-        if not sorter_script.exists():
-            messagebox.showwarning(
-                "Invoice Sorter PDF non trovato",
-                f"Impossibile trovare {sorter_script}.",
-                parent=self,
-            )
-            return
-
-        cmd = [
-            sys.executable,
-            str(sorter_script),
-            "--mode", self._current_tipo_fattura,
-            "--source", str(source_dir),
+        installed_exes = [
+            Path(r"C:\Program Files (x86)\InvoiceSorterPDF\InvoiceSorterPDF.exe"),
+            Path(r"C:\Program Files\InvoiceSorterPDF\InvoiceSorterPDF.exe"),
         ]
+
+        extra_args = ["--mode", self._current_tipo_fattura, "--source", str(source_dir)]
         if csv_file and os.path.isfile(csv_file):
-            cmd.extend(["--csv", str(csv_file)])
+            extra_args.extend(["--csv", str(csv_file)])
+
+        if not getattr(sys, "frozen", False) and sorter_script.exists():
+            cmd = [sys.executable, str(sorter_script)] + extra_args
+            cwd = str(sorter_dir)
+        else:
+            exe_found = next((p for p in installed_exes if p.exists()), None)
+            if exe_found:
+                cmd = [str(exe_found)] + extra_args
+                cwd = str(exe_found.parent)
+            elif sorter_script.exists():
+                cmd = ["python", str(sorter_script)] + extra_args
+                cwd = str(sorter_dir)
+            else:
+                messagebox.showwarning(
+                    "Invoice Sorter PDF non trovato",
+                    f"Impossibile trovare {sorter_script} o l'eseguibile installato.",
+                    parent=self,
+                )
+                return
 
         try:
-            subprocess.Popen(cmd, cwd=str(sorter_dir))
+            subprocess.Popen(cmd, cwd=cwd)
             self._append_log(f"Avviato Invoice Sorter PDF ({self._current_tipo_fattura}) su {source_dir}", "success")
         except Exception as e:
             messagebox.showerror("Errore Avvio Invoice Sorter PDF", str(e), parent=self)
