@@ -3,10 +3,10 @@
 
 a = Analysis(
     ['app.py'],
-    pathex=[],
+    pathex=['D:/SIMONE/Sites/UtilitaFattureAdE'],
     binaries=[],
     datas=[('assets', 'assets'), ('core', 'core')],
-    hiddenimports=['customtkinter', 'PIL', 'PIL.ImageTk', 'playwright', 'playwright.sync_api', 'openpyxl', 'xlrd', 'requests', 'urllib3', 'cryptography', 'dateutil.relativedelta'],
+    hiddenimports=['core.config', 'core.ade_bot', 'core.browser_manager', 'core.credentials_manager', 'core.smartcard_detector', 'core.pin_dialog_helper', 'core.mkt_converter', 'core.updater', 'customtkinter', 'PIL', 'PIL.ImageTk', 'playwright', 'playwright.sync_api', 'openpyxl', 'xlrd', 'requests', 'urllib3', 'cryptography'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

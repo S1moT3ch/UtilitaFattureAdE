@@ -32,7 +32,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent
 DIST_DIR = ROOT / "dist"
 BACKEND_URL = "https://sctechnologies-backend.vercel.app"
-GDRIVE_FOLDER_ID = "1cLsgEiqCzRiHI0QwSwCMkYBhxVcIuNvx"
+GDRIVE_FOLDER_ID = "1oxDUUKfb53cl4COKHcqbpaaLG9iU6xgG"
 
 
 def log_step(title: str) -> None:
@@ -173,13 +173,45 @@ def _copy_app_sources(dest_dir: Path) -> None:
             shutil.copytree(src_d, dst_d, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
 
+def find_python_311() -> str:
+    """Individua l'interprete Python 3.11 (obbligatorio per build compatibile Windows 8.1)."""
+    if sys.version_info[:2] == (3, 11):
+        return sys.executable
+    candidates = [
+        str(ROOT / ".venv311" / "Scripts" / "python.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python311\python.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Python\pythoncore-3.11-64\python.exe"),
+        r"C:\Python311\python.exe",
+        r"C:\Program Files\Python311\python.exe",
+    ]
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    if sys.platform == "win32" and shutil.which("py"):
+        try:
+            r = subprocess.run(
+                ["py", "-3.11", "-c", "import sys; print(sys.executable)"],
+                capture_output=True, text=True, timeout=5,
+            )
+            p = (r.stdout or "").strip()
+            if r.returncode == 0 and p and os.path.isfile(p):
+                return p
+        except Exception:
+            pass
+    raise RuntimeError(
+        "Python 3.11 non trovato su questo PC! È necessario per la compatibilità con Windows 8.1.\n"
+        "Installa Python 3.11 (es. 'winget install Python.Python.3.11')."
+    )
+
+
 def build_windows_installer(version: str) -> Path:
-    """Compila l'installer Windows con build_windows.py -> dist/UtilitaFattureAdE_Setup_v{version}.exe."""
-    log_info(f"Avvio compilazione Installer Windows (.exe) v{version} ...")
+    """Compila l'installer Windows con build_windows.py (via Python 3.11) -> dist/UtilitaFattureAdE_Setup_v{version}.exe."""
+    py311 = find_python_311()
+    log_info(f"Avvio compilazione Installer Windows (.exe) v{version} con Python 3.11 ({py311})...")
     DIST_DIR.mkdir(parents=True, exist_ok=True)
 
     proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "build_windows.py")],
+        [py311, str(ROOT / "build_windows.py")],
         cwd=str(ROOT),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

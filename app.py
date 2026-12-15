@@ -7,8 +7,8 @@ import re
 import threading
 import subprocess
 import webbrowser
-from datetime import datetime, date
-from dateutil.relativedelta import relativedelta
+import calendar
+from datetime import datetime, date, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Callable, Tuple
 import tkinter as tk
@@ -31,7 +31,7 @@ from core.config import (
 from core.ade_bot import AdeWorker, AdeFattureSession, AdeAuthenticationError
 from core.browser_manager import BrowserNotFoundError, is_legacy_windows
 from core.credentials_manager import load_users_from_excel
-from core.smartcard_detector import get_smartcard_status, SmartCardInfo, format_expiry_date
+from core.smartcard_detector import get_smartcard_status, SmartCardInfo, detect_pcsc_readers, format_expiry_date
 from core.updater import check_for_updates, download_installer, launch_installer
 
 ctk.set_appearance_mode("Light")
@@ -62,6 +62,7 @@ def center_window(win: ctk.CTkToplevel, width: int, height: int):
                 y = max(0, (sh - actual_h) // 2)
             win.geometry(f"{width}x{height}+{x}+{y}")
             win.deiconify()
+            win.lift()
         except Exception:
             pass
     try:
@@ -82,6 +83,41 @@ def get_asset_path(filename: str) -> str:
 
 
 _GLOBAL_ICON_PHOTOS: Optional[List[Any]] = None
+
+
+_GLOBAL_HICON_BIG = None
+_GLOBAL_HICON_SMALL = None
+
+
+def _apply_win32_taskbar_icon(window, ico_file: str):
+    global _GLOBAL_HICON_BIG, _GLOBAL_HICON_SMALL
+    if sys.platform != "win32" or not os.path.exists(ico_file):
+        return
+    try:
+        if not window.winfo_exists():
+            return
+        import ctypes
+        user32 = ctypes.windll.user32
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        WM_SETICON = 0x0080
+        ICON_SMALL = 0
+        ICON_BIG = 1
+
+        if not _GLOBAL_HICON_BIG:
+            big_sz = max(48, user32.GetSystemMetrics(11))  # SM_CXICON
+            _GLOBAL_HICON_BIG = user32.LoadImageW(None, ico_file, IMAGE_ICON, big_sz, big_sz, LR_LOADFROMFILE)
+        if not _GLOBAL_HICON_SMALL:
+            sm_sz = max(20, user32.GetSystemMetrics(49))   # SM_CXSMICON
+            _GLOBAL_HICON_SMALL = user32.LoadImageW(None, ico_file, IMAGE_ICON, sm_sz, sm_sz, LR_LOADFROMFILE)
+
+        hwnd = user32.GetParent(window.winfo_id()) or window.winfo_id()
+        if _GLOBAL_HICON_BIG:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, _GLOBAL_HICON_BIG)
+        if _GLOBAL_HICON_SMALL:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, _GLOBAL_HICON_SMALL)
+    except Exception:
+        pass
 
 
 def apply_window_icon(window):
@@ -107,6 +143,10 @@ def apply_window_icon(window):
         if sys.platform == "win32" and os.path.exists(ico_file):
             try:
                 window.iconbitmap(ico_file)
+                _apply_win32_taskbar_icon(window, ico_file)
+                window.after(260, lambda: (
+                    window.winfo_exists() and (window.iconbitmap(ico_file), _apply_win32_taskbar_icon(window, ico_file))
+                ))
             except Exception:
                 pass
     except Exception:
@@ -497,49 +537,108 @@ class UserSelectorDialog(ctk.CTkToplevel):
 
 
 class CompanySelectorDialog(ctk.CTkToplevel):
-    """Finestra modale per selezionare l'azienda delegata quando sono presenti più deleghe."""
+    """Finestra modale compatta per selezionare l'azienda / Partita IVA su cui operare."""
 
     def __init__(self, master, options: List[Dict[str, str]]):
         super().__init__(master)
-        self.title("Seleziona Azienda / Delega")
-        self.geometry("560x400")
+        self.title("Seleziona Ditta / Partita IVA")
+        self.resizable(False, False)
         self.transient(master)
-        self.grab_set()
         apply_window_icon(self)
-        center_window(self, 560, 400)
 
-        self.result: str = options[0]["value"] if options else ""
+        scale = self._get_window_scaling() if hasattr(self, "_get_window_scaling") else 1.0
+        actual_w = int(round(500 * scale))
+        actual_h = int(round(215 * scale))
+        if master is not None and master.winfo_ismapped() and master.winfo_width() > 100:
+            x = master.winfo_rootx() + max(0, (master.winfo_width() - actual_w) // 2)
+            y = master.winfo_rooty() + max(0, (master.winfo_height() - actual_h) // 2)
+        else:
+            sw = int(round(self.winfo_screenwidth() * scale))
+            sh = int(round(self.winfo_screenheight() * scale))
+            x = max(0, (sw - actual_w) // 2)
+            y = max(0, (sh - actual_h) // 2)
+        self.geometry(f"500x215+{x}+{y}")
+        self.after(150, self._activate_modal)
+
         self.options = options
+        self.result: str = options[0]["value"] if options else ""
+
+        card = ctk.CTkFrame(self, corner_radius=12, fg_color=("gray95", "gray15"))
+        card.pack(fill="both", expand=True, padx=12, pady=12)
 
         ctk.CTkLabel(
-            self,
-            text="Seleziona l'azienda su cui operare:",
-            font=ctk.CTkFont(size=15, weight="bold"),
-        ).pack(padx=16, pady=(14, 8), anchor="w")
+            card,
+            text="🏢 Seleziona l'Azienda di Lavoro",
+            font=ctk.CTkFont(size=16, weight="bold"),
+        ).pack(padx=16, pady=(12, 3), anchor="w")
 
-        scroll = ctk.CTkScrollableFrame(self)
-        scroll.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        ctk.CTkLabel(
+            card,
+            text="Questa utenza dispone di più Partite IVA / deleghe attive.\nScegli la ditta con cui desideri operare:",
+            font=ctk.CTkFont(size=12),
+            text_color=("gray40", "gray60"),
+            justify="left",
+        ).pack(padx=16, pady=(0, 10), anchor="w")
 
+        opt_labels: List[str] = []
+        self._opt_map: Dict[str, str] = {}
         for item in options:
-            txt = item.get("text") or item.get("piva") or item.get("value")
-            ctk.CTkButton(
-                scroll,
-                text=txt,
-                anchor="w",
-                height=36,
-                fg_color=("#f1f5f9", "#1e293b"),
-                hover_color=("#dbeafe", "#004781"),
-                text_color=("#0f172a", "#f8fafc"),
-                command=lambda v=item["value"]: self._pick(v),
-            ).pack(fill="x", pady=3)
+            txt = (item.get("text") or "").strip()
+            piva = (item.get("piva") or "").strip()
+            label = txt if txt else f"P.IVA {piva}"
+            if piva and piva not in label:
+                label = f"P.IVA {piva} — {label}"
+            if label in self._opt_map:
+                label = f"{label} ({item.get('value', '')})"
+            opt_labels.append(label)
+            self._opt_map[label] = item.get("value", "")
 
-        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.combo_var = ctk.StringVar(value=opt_labels[0] if opt_labels else "")
+        self.combo = ctk.CTkComboBox(
+            card,
+            values=opt_labels,
+            variable=self.combo_var,
+            font=ctk.CTkFont(size=13),
+            dropdown_font=ctk.CTkFont(size=12),
+            height=38,
+            corner_radius=8,
+            state="readonly",
+        )
+        self.combo.pack(fill="x", padx=16, pady=(0, 12))
 
-    def _pick(self, val: str):
-        self.result = val
-        self.destroy()
+        btn_box = ctk.CTkFrame(card, fg_color="transparent")
+        btn_box.pack(fill="x", padx=16, pady=(0, 8))
 
-    def _cancel(self):
+        ctk.CTkButton(
+            btn_box,
+            text="Conferma e Continua",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            height=38,
+            corner_radius=8,
+            fg_color="#0f766e",
+            hover_color="#115e59",
+            command=self._confirm,
+        ).pack(fill="x")
+
+        self.bind("<Return>", lambda e: self._confirm())
+        self.protocol("WM_DELETE_WINDOW", self._confirm)
+
+    def _activate_modal(self):
+        try:
+            if not self.winfo_exists():
+                return
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(200, lambda: self.winfo_exists() and self.attributes("-topmost", False))
+            self.focus_force()
+            self.grab_set()
+        except Exception:
+            pass
+
+    def _confirm(self):
+        chosen_label = self.combo_var.get()
+        self.result = self._opt_map.get(chosen_label, self.options[0]["value"] if self.options else "")
         self.destroy()
 
 
@@ -856,6 +955,7 @@ class UtilitaFattureApp(ctk.CTk):
         self.bind_all("<Control-s>", lambda e: self._open_settings())
         self.bind("<Return>", self._on_enter_pressed)
         self.bind("<Button-1>", self._on_global_click)
+        self.bind("<Map>", self._on_window_map)
 
         self._show_screen("login")
         self.after(150, self._set_initial_focus)
@@ -974,6 +1074,7 @@ class UtilitaFattureApp(ctk.CTk):
 
         for scr in (self.screen_login, self.screen_progress, self.screen_choose_type, self.screen_results):
             scr.grid(row=0, column=0, sticky="nsew")
+            scr.grid_remove()
 
         # 3. FOOTER BAR ISTITUZIONALE (#1c2128)
         self.footer_bar = ctk.CTkFrame(self, height=28, corner_radius=0, fg_color="#1c2128")
@@ -1165,62 +1266,318 @@ class UtilitaFattureApp(ctk.CTk):
         self.btn_login.pack(fill="x")
 
         # --- Card Smart Card / CNS ---
-        self.card_cns = ctk.CTkFrame(login_card, fg_color="transparent")
-        self.lbl_cns_status = ctk.CTkLabel(
+        self._build_card_cns(login_card)
+
+    def _build_card_cns(self, parent):
+        """Costruisce la scheda per l'accesso tramite Smart Card CNS / TS-CNS con rilevamento asincrono."""
+        self.card_cns = ctk.CTkFrame(parent, fg_color="transparent")
+
+        self._sc_monitor_active = False
+        self._sc_monitor_timer_id = None
+        self._sc_last_state = None
+        self._sc_last_info = None
+        self._sc_is_checking = False
+
+        ctk.CTkLabel(
             self.card_cns,
-            text="Verifica lettore Smart Card / CNS in corso...",
+            text="Accedi tramite Carta Nazionale dei Servizi (CNS) o Tessera Sanitaria (TS-CNS).",
             font=ctk.CTkFont(size=12),
+            text_color=("#475569", "#94a3b8"),
             wraplength=410,
             justify="left",
+        ).pack(anchor="w", pady=(0, 12))
+
+        self.box_cns_status = ctk.CTkFrame(
+            self.card_cns,
+            corner_radius=10,
+            fg_color=("#f1f5f9", "#1e293b"),
+            border_width=1,
+            border_color=("#cbd5e1", "#334155"),
         )
-        self.lbl_cns_status.pack(anchor="w", pady=(0, 14))
+        self.box_cns_status.pack(fill="x", pady=(0, 16))
+
+        row_cns_hdr = ctk.CTkFrame(self.box_cns_status, fg_color="transparent")
+        row_cns_hdr.pack(fill="x", padx=14, pady=(12, 6))
+
+        self.lbl_cns_icon = ctk.CTkLabel(row_cns_hdr, text="🔌", font=ctk.CTkFont(size=24))
+        self.lbl_cns_icon.pack(side="left", padx=(0, 10))
+
+        col_cns_txt = ctk.CTkFrame(row_cns_hdr, fg_color="transparent")
+        col_cns_txt.pack(side="left", fill="x", expand=True)
+
+        self.lbl_cns_title = ctk.CTkLabel(
+            col_cns_txt,
+            text="Smart Card / CNS",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=("#0f172a", "#f8fafc"),
+            anchor="w",
+        )
+        self.lbl_cns_title.pack(anchor="w")
+
+        self.lbl_cns_subtitle = ctk.CTkLabel(
+            col_cns_txt,
+            text="In attesa di rilevamento hardware...",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+        )
+        self.lbl_cns_subtitle.pack(anchor="w")
+
+        self.btn_refresh_cns = ctk.CTkButton(
+            row_cns_hdr,
+            text="🔄 Aggiorna",
+            width=82,
+            height=28,
+            corner_radius=6,
+            font=ctk.CTkFont(size=11),
+            fg_color=("#e2e8f0", "#334155"),
+            hover_color=("#cbd5e1", "#475569"),
+            text_color=("#1e293b", "#f8fafc"),
+            command=self._refresh_smartcard_info,
+        )
+        self.btn_refresh_cns.pack(side="right")
+
+        self.box_cns_details = ctk.CTkFrame(
+            self.box_cns_status,
+            corner_radius=8,
+            fg_color=("#ffffff", "#0f172a"),
+            border_width=1,
+            border_color=("#e2e8f0", "#1e293b"),
+        )
+        self.box_cns_details.pack(fill="x", padx=14, pady=(0, 12))
+
+        self.lbl_cns_holder = ctk.CTkLabel(
+            self.box_cns_details,
+            text="👤 Intestatario: --",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#334155", "#cbd5e1"),
+            anchor="w",
+        )
+        self.lbl_cns_holder.pack(anchor="w", padx=14, pady=(8, 2))
+
+        self.lbl_cns_cf = ctk.CTkLabel(
+            self.box_cns_details,
+            text="Verifica lettore in corso...",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+        )
+        self.lbl_cns_cf.pack(anchor="w", padx=14, pady=(0, 8))
+
+        self.cns_progress_bar = ctk.CTkProgressBar(
+            self.box_cns_details,
+            height=7,
+            corner_radius=4,
+            mode="indeterminate",
+            progress_color=("#0f766e", "#34d399"),
+        )
 
         self.btn_login_cns = ctk.CTkButton(
             self.card_cns,
-            text="🔐 Accedi con Smart Card / CNS",
-            height=42,
-            corner_radius=8,
+            text="💳  Collega il lettore per accedere",
             font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color="#0f766e",
-            hover_color="#115e59",
+            height=44,
+            corner_radius=8,
+            state="disabled",
+            fg_color=("#cbd5e1", "#334155"),
+            hover_color=("#cbd5e1", "#334155"),
+            text_color=("#94a3b8", "#64748b"),
             command=self._start_login_process_cns,
         )
-        self.btn_login_cns.pack(fill="x", pady=(0, 10))
-
-        ctk.CTkButton(
-            self.card_cns,
-            text="🔄 Aggiorna stato Smart Card",
-            height=32,
-            fg_color=("#f1f5f9", "#21262d"),
-            text_color=("#334155", "#cbd5e1"),
-            command=self._refresh_cns_status,
-        ).pack(fill="x")
+        self.btn_login_cns.pack(fill="x", pady=(0, 6))
 
     def _on_login_mode_changed(self, mode: str):
-        if mode == "Fisconline/Entratel":
-            self.card_cns.pack_forget()
-            self.card_fisconline.pack(fill="x", padx=34, pady=(14, 24))
-        else:
+        if "Smart Card" in mode or "CNS" in mode:
             self.card_fisconline.pack_forget()
             self.card_cns.pack(fill="x", padx=34, pady=(14, 24))
-            self._refresh_cns_status()
+            self._start_smartcard_auto_monitor()
+        else:
+            self._stop_smartcard_auto_monitor()
+            self.card_cns.pack_forget()
+            self.card_fisconline.pack(fill="x", padx=34, pady=(14, 24))
 
-    def _refresh_cns_status(self):
-        try:
-            info: SmartCardInfo = get_smartcard_status()
-            if info and info.has_certificate:
-                exp = format_expiry_date(info.valid_to) if hasattr(info, "valid_to") else ""
-                self.lbl_cns_status.configure(
-                    text=f"✅ Certificato rilevato: {info.subject_cn or 'Smart Card'}\nScadenza: {exp}",
-                    text_color=("#15803d", "#4ade80"),
+    def _apply_smartcard_ui(self, info: Optional[SmartCardInfo]):
+        if not hasattr(self, "lbl_cns_title") or not self.lbl_cns_title.winfo_exists():
+            return
+
+        has_reader = bool(info and (info.reader_name or info.all_readers))
+        card_present = bool(info and info.card_present)
+        reader_name = (info.reader_name if info else "") or (info.all_readers[0] if (info and info.all_readers) else "Lettore USB")
+
+        if has_reader and card_present:
+            self.box_cns_status.configure(border_color=("#86efac", "#166534"))
+            self.lbl_cns_icon.configure(text="💳")
+
+            if info and info.cert_found:
+                self.cns_progress_bar.stop()
+                self.cns_progress_bar.pack_forget()
+                self.lbl_cns_cf.pack_configure(pady=(0, 8))
+
+                holder = info.holder_name or "Titolare CNS"
+                cf = info.cf or "Non rilevato"
+                valid = format_expiry_date(info.valid_until or "--")
+
+                self.lbl_cns_title.configure(text="Smart Card CNS Riconosciuta", text_color="#16a34a")
+                self.lbl_cns_subtitle.configure(text=f"Dispositivo: {reader_name}")
+                self.lbl_cns_holder.configure(text=f"👤 Intestatario: {holder}")
+                self.lbl_cns_cf.configure(text=f"CF: {cf}  •  Scadenza: {valid}")
+                self.btn_login_cns.configure(
+                    state="normal",
+                    fg_color="#0f766e",
+                    hover_color="#115e59",
+                    text_color="#ffffff",
+                    text="💳  Accedi con Smart Card (CNS)",
                 )
             else:
-                self.lbl_cns_status.configure(
-                    text="⚠️ Nessuna Smart Card / CNS rilevata. Inserisci il dispositivo nel lettore e riprova.",
-                    text_color=("#b45309", "#fbbf24"),
+                self.lbl_cns_title.configure(text="Smart Card Inserita — Inizializzazione...", text_color="#0f766e")
+                self.lbl_cns_subtitle.configure(text=f"Dispositivo: {reader_name}")
+                self.lbl_cns_holder.configure(text="👤 Lettura certificato Smart Card in corso...")
+                self.lbl_cns_cf.configure(text="Attendi qualche istante per il riconoscimento del certificato CNS...")
+                self.lbl_cns_cf.pack_configure(pady=(0, 4))
+                if not self.cns_progress_bar.winfo_ismapped():
+                    self.cns_progress_bar.pack(fill="x", padx=14, pady=(4, 10))
+                self.cns_progress_bar.start()
+                self.btn_login_cns.configure(
+                    state="disabled",
+                    fg_color=("#cbd5e1", "#334155"),
+                    hover_color=("#cbd5e1", "#334155"),
+                    text_color=("#94a3b8", "#64748b"),
+                    text="⏳  Caricamento certificato CNS...",
                 )
-        except Exception as e:
-            self.lbl_cns_status.configure(text=f"Stato lettore CNS: {e}", text_color="#64748b")
+        elif has_reader:
+            self.cns_progress_bar.stop()
+            self.cns_progress_bar.pack_forget()
+            self.lbl_cns_cf.pack_configure(pady=(0, 8))
+            self.box_cns_status.configure(border_color=("#fcd34d", "#b45309"))
+            self.lbl_cns_icon.configure(text="💳")
+            self.lbl_cns_title.configure(text="Lettore Connesso — Nessuna Carta Inserita", text_color="#d97706")
+            self.lbl_cns_subtitle.configure(text=f"Dispositivo: {reader_name}")
+            self.lbl_cns_holder.configure(text="👤 Inserisci la Smart Card nello slot del lettore")
+            self.lbl_cns_cf.configure(text="Dispositivo pronto. Inserisci la tessera CNS / TS-CNS per procedere.")
+            self.btn_login_cns.configure(
+                state="disabled",
+                fg_color=("#cbd5e1", "#334155"),
+                hover_color=("#cbd5e1", "#334155"),
+                text_color=("#94a3b8", "#64748b"),
+                text="💳  Inserisci la Smart Card per accedere",
+            )
+        else:
+            self.cns_progress_bar.stop()
+            self.cns_progress_bar.pack_forget()
+            self.lbl_cns_cf.pack_configure(pady=(0, 8))
+            self.box_cns_status.configure(border_color=("#cbd5e1", "#334155"))
+            self.lbl_cns_icon.configure(text="🔌")
+            self.lbl_cns_title.configure(text="Nessun Lettore Rilevato", text_color=("#64748b", "#94a3b8"))
+            self.lbl_cns_subtitle.configure(text="Collega il lettore Smart Card USB al computer")
+            self.lbl_cns_holder.configure(text="👤 Intestatario: --")
+            self.lbl_cns_cf.configure(text="Nessun dispositivo rilevato. Collega il lettore di Smart Card.")
+            self.btn_login_cns.configure(
+                state="disabled",
+                fg_color=("#cbd5e1", "#334155"),
+                hover_color=("#cbd5e1", "#334155"),
+                text_color=("#94a3b8", "#64748b"),
+                text="💳  Collega il lettore per accedere",
+            )
+
+    def _start_smartcard_auto_monitor(self):
+        self._sc_monitor_active = True
+        self._sc_is_checking = False
+        self._sc_last_info = None
+        self._schedule_next_smartcard_poll(50)
+
+    def _stop_smartcard_auto_monitor(self):
+        self._sc_monitor_active = False
+        if hasattr(self, "cns_progress_bar") and self.cns_progress_bar.winfo_exists():
+            try:
+                self.cns_progress_bar.stop()
+                self.cns_progress_bar.pack_forget()
+            except Exception:
+                pass
+        if getattr(self, "_sc_monitor_timer_id", None):
+            try:
+                self.after_cancel(self._sc_monitor_timer_id)
+            except Exception:
+                pass
+            self._sc_monitor_timer_id = None
+
+    def _schedule_next_smartcard_poll(self, delay_ms: int = 1000):
+        if not getattr(self, "_sc_monitor_active", False):
+            return
+        if getattr(self, "_sc_monitor_timer_id", None):
+            try:
+                self.after_cancel(self._sc_monitor_timer_id)
+            except Exception:
+                pass
+            self._sc_monitor_timer_id = None
+        self._sc_monitor_timer_id = self.after(delay_ms, self._poll_smartcard_status)
+
+    def _poll_smartcard_status(self):
+        self._sc_monitor_timer_id = None
+        if not getattr(self, "_sc_monitor_active", False) or getattr(self, "current_screen", "") != "login":
+            return
+        self._schedule_next_smartcard_poll(1000)
+        if getattr(self, "_sc_is_checking", False):
+            return
+        self._sc_is_checking = True
+
+        def _bg_check():
+            try:
+                readers, card_present = detect_pcsc_readers(allow_pnp_fallback=False)
+                last_info = getattr(self, "_sc_last_info", None)
+                last_readers = tuple(getattr(last_info, "all_readers", []) or [])
+                last_card_present = bool(getattr(last_info, "card_present", False))
+                last_cert_found = bool(getattr(last_info, "cert_found", False))
+                hardware_changed = (tuple(readers) != last_readers or bool(card_present) != last_card_present)
+                needs_cert_lookup = bool(card_present) and not last_cert_found
+
+                if hardware_changed or needs_cert_lookup or (last_info is None):
+                    if not readers:
+                        info = SmartCardInfo(available=False, card_present=False, cert_found=False)
+                        self._sc_last_info = info
+                        self.after(0, lambda i=info: self._apply_smartcard_ui(i))
+                    elif not card_present:
+                        info = SmartCardInfo(available=True, reader_name=readers[0], all_readers=readers, card_present=False, cert_found=False)
+                        self._sc_last_info = info
+                        self.after(0, lambda i=info: self._apply_smartcard_ui(i))
+                    else:
+                        if hardware_changed and not last_card_present:
+                            info_reading = SmartCardInfo(available=True, reader_name=readers[0], all_readers=readers, card_present=True, cert_found=False)
+                            self._sc_last_info = info_reading
+                            self.after(0, lambda i=info_reading: self._apply_smartcard_ui(i))
+                        full_info = get_smartcard_status()
+                        self._sc_last_info = full_info
+                        self.after(0, lambda i=full_info: self._apply_smartcard_ui(i))
+            except Exception:
+                pass
+            finally:
+                self._sc_is_checking = False
+
+        threading.Thread(target=_bg_check, daemon=True).start()
+
+    def _refresh_smartcard_info(self):
+        if hasattr(self, "btn_refresh_cns") and self.btn_refresh_cns.winfo_exists():
+            self.btn_refresh_cns.configure(state="disabled", text="⏳ ...")
+        if hasattr(self, "cns_progress_bar") and self.cns_progress_bar.winfo_exists():
+            self.lbl_cns_cf.pack_configure(pady=(0, 4))
+            if not self.cns_progress_bar.winfo_ismapped():
+                self.cns_progress_bar.pack(fill="x", padx=14, pady=(4, 10))
+            self.cns_progress_bar.start()
+
+        def _worker():
+            try:
+                info = get_smartcard_status()
+            except Exception:
+                info = None
+
+            def _update_ui():
+                if hasattr(self, "btn_refresh_cns") and self.btn_refresh_cns.winfo_exists():
+                    self.btn_refresh_cns.configure(state="normal", text="🔄 Aggiorna")
+                self._sc_last_info = info
+                self._apply_smartcard_ui(info)
+
+            self.after(0, _update_ui)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _build_screen_progress(self):
         self.screen_progress = ctk.CTkFrame(self.main_container, fg_color="transparent")
@@ -1858,6 +2215,11 @@ class UtilitaFattureApp(ctk.CTk):
         self._pin_visible = not getattr(self, "_pin_visible", False)
         self.entry_pin.configure(show="" if self._pin_visible else "•")
 
+    def _on_window_map(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        self.after_idle(self.update_idletasks)
+
     def _show_screen(self, name: str):
         self.current_screen = name
         mapping = {
@@ -1884,6 +2246,11 @@ class UtilitaFattureApp(ctk.CTk):
             self.btn_header_settings.pack(side="right", padx=(0, 8))
             self.big_spinner.stop()
 
+        for scr in mapping.values():
+            if scr is target:
+                scr.grid(row=0, column=0, sticky="nsew")
+            else:
+                scr.grid_remove()
         target.tkraise()
 
     def _set_initial_focus(self):
@@ -1914,7 +2281,8 @@ class UtilitaFattureApp(ctk.CTk):
     def _get_quarter_dates(self, year: int, q_num: int) -> Tuple[date, date]:
         start_month = (q_num - 1) * 3 + 1
         start_dt = date(year, start_month, 1)
-        end_dt = (start_dt + relativedelta(months=3) - relativedelta(days=1))
+        end_month = start_month + 2
+        end_dt = date(year, end_month, calendar.monthrange(year, end_month)[1])
         today = date.today()
         if end_dt > today:
             end_dt = today
@@ -1987,10 +2355,12 @@ class UtilitaFattureApp(ctk.CTk):
             d_from = datetime.strptime(self.entry_date_from.get().strip(), "%d/%m/%Y").date()
         except Exception:
             d_from = today.replace(day=1)
-        new_start = (d_from.replace(day=1) + relativedelta(months=delta))
+        m_idx = (d_from.year * 12 + (d_from.month - 1)) + delta
+        ny, nm0 = divmod(m_idx, 12)
+        new_start = date(ny, nm0 + 1, 1)
         if new_start > today.replace(day=1):
             return
-        new_end = (new_start + relativedelta(months=1) - relativedelta(days=1))
+        new_end = date(ny, nm0 + 1, calendar.monthrange(ny, nm0 + 1)[1])
         if new_start == today.replace(day=1):
             new_end = min(new_end, today)
         self.entry_date_from.delete(0, "end")
@@ -2089,12 +2459,21 @@ class UtilitaFattureApp(ctk.CTk):
     def _ask_company_from_worker(self, options: List[Dict[str, str]]) -> str:
         ev = threading.Event()
         holder = {"val": options[0]["value"] if options else ""}
+        log_to_file(f"_ask_company_from_worker: apertura selezione per {len(options)} opzioni", "DEBUG")
 
         def _show():
-            dlg = CompanySelectorDialog(self, options)
-            self.wait_window(dlg)
-            holder["val"] = dlg.result
-            ev.set()
+            try:
+                if self.state() == "iconic":
+                    self.deiconify()
+                    self.lift()
+                dlg = CompanySelectorDialog(self, options)
+                self.wait_window(dlg)
+                holder["val"] = dlg.result
+                log_to_file(f"_ask_company_from_worker: selezionato {holder['val']}", "DEBUG")
+            except Exception as e:
+                log_to_file(f"Errore _ask_company_from_worker: {e}", "ERROR")
+            finally:
+                ev.set()
 
         self.after(0, _show)
         ev.wait()
@@ -2126,6 +2505,9 @@ class UtilitaFattureApp(ctk.CTk):
         self._launch_connection_task(use_cns=False, cf=cf, pwd=pwd, pin=pin, piva=piva)
 
     def _start_login_process_cns(self):
+        self._stop_smartcard_auto_monitor()
+        if hasattr(self, "btn_login_cns") and str(self.btn_login_cns.cget("state")) == "disabled":
+            return
         self.login_error_box.pack_forget()
         piva = self.config.get("piva", "").strip()
         self._launch_connection_task(use_cns=True, cf="", pwd="", pin="", piva=piva)

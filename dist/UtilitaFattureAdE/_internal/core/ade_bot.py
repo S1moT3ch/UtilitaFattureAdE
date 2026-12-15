@@ -313,39 +313,234 @@ class AdeFattureSession:
         raise RuntimeError("Timeout durante il login AdE. Verifica la connessione di rete e le credenziali.")
 
     def login_cns(self, timeout: float = 120.0):
-        """Effettua l'accesso tramite Smart Card / CNS."""
+        """
+        Effettua l'accesso su iampe.agenziaentrate.gov.it tramite Smart Card / CNS.
+        Naviga sulla pagina di accesso, attiva la scheda CNS e avvia l'handshake mTLS.
+        L'utente inserisce il PIN nella finestra di dialogo nativa del middleware/sistema (es. Bit4id PKI Manager).
+        """
         self._check_cancel()
         self.update_progress(0.10, "Caricamento pagina di accesso CNS Agenzia delle Entrate...")
-        self.log(f"Navigazione verso {self.LOGIN_URL} (modalità CNS)...", "info")
+        self.log(f"Navigazione verso {self.LOGIN_URL} per autenticazione CNS...", "info")
+
+        try:
+            from core.smartcard_detector import detect_pcsc_readers, get_smartcard_status
+            readers, card_present = detect_pcsc_readers(allow_pnp_fallback=False)
+            self.log(f"[Diagnostica CNS] Lettori rilevati: {readers} | Tessera inserita: {card_present}", "info")
+            if not card_present:
+                raise AdeAuthenticationError(
+                    "Nessuna Smart Card rilevata nello slot del lettore. Inserisci la tessera CNS e riprova."
+                )
+
+            sc_info = get_smartcard_status()
+            if not sc_info.cert_found:
+                self.log("[Diagnostica CNS] Certificato non ancora nello store Windows: attesa propagazione...", "info")
+                for _ in range(6):
+                    self._check_cancel()
+                    time.sleep(0.5)
+                    sc_info = get_smartcard_status()
+                    if sc_info.cert_found:
+                        break
+            self.log(
+                f"[Diagnostica CNS] Certificato trovato: {sc_info.cert_found} | Titolare: '{sc_info.holder_name}' | CF: '{sc_info.cf}'",
+                "info",
+            )
+        except Exception as e:
+            if isinstance(e, (AdeAuthenticationError, InterruptedError)):
+                raise
+            self.log(f"[Diagnostica CNS] Errore verifica preliminare smart card: {e}", "warning")
+
+        last_net_failure = {"url": "", "error": "", "time": 0.0}
+
+        def _on_request_failed(req):
+            if any(k in req.url for k in ["cns.agenziaentrate.gov.it", "iampe", "sam/UI"]):
+                err = str(req.failure)
+                last_net_failure["url"] = req.url
+                last_net_failure["error"] = err
+                last_net_failure["time"] = time.time()
+                self.log(f"[Rete AdE FALLITA] {req.method} {req.url} — Errore: {err}", "warning")
+
+        def _on_response(resp):
+            if any(k in resp.url for k in ["cns.agenziaentrate.gov.it", "sam/UI", "portale"]):
+                self.log(f"[Rete AdE Risposta] HTTP {resp.status} da {resp.url}", "info")
+
+        try:
+            self.page.on("requestfailed", _on_request_failed)
+            self.page.on("response", _on_response)
+        except Exception:
+            pass
+
         self.page.goto(self.LOGIN_URL, wait_until="domcontentloaded")
 
+        self.update_progress(0.20, "Selezione accesso Smart Card / CNS...")
+        self.log("Selezione pannello autenticazione Smart Card / CNS...", "info")
+
         tab_cns = self.page.locator(
-            '#tab-3, a[role="tab"]:has-text("CNS"), a[href="#tab-3"], [role="tab"]:has-text("CNS")'
+            '#tab-3, a[role="tab"]:has-text("CNS"), a[href="#tab-3"], a[aria-controls="tab-3"], '
+            '[role="tab"]:has-text("CNS"), [role="tab"]:has-text("Smart Card")'
         ).first
-        tab_cns.wait_for(state="visible", timeout=15000)
-        tab_cns.click()
-        self.page.wait_for_timeout(500)
+
+        tab_found = False
+        try:
+            tab_cns.wait_for(state="visible", timeout=10000)
+            tab_cns.click()
+            tab_found = True
+        except Exception:
+            alt_cns = self.page.locator('a:has-text("CNS"), button:has-text("CNS")').first
+            try:
+                if alt_cns.is_visible():
+                    alt_cns.click()
+                    tab_found = True
+            except Exception:
+                pass
+
+        self._check_cancel()
+        self.page.wait_for_timeout(400)
+
+        try:
+            self.page.bring_to_front()
+        except Exception:
+            pass
+
+        pin_watcher = None
+        try:
+            from core.pin_dialog_helper import PinDialogWatcher
+            pin_watcher = PinDialogWatcher(logger=self.log)
+            pin_watcher.start()
+        except Exception as e_pw:
+            self.log(f"[Diagnostica CNS] Avvio PinDialogWatcher: {e_pw}", "debug")
 
         btn_cns = self.page.locator(
-            '#tab-3 button:has-text("Accedi"), #tab-3 a:has-text("Accedi"), button:has-text("Entra con CNS")'
+            '#tab-3 button:has-text("Entra con CNS"), #tab-3 button[type="submit"], '
+            'button:has-text("Entra con CNS"), #tab-3 button:has-text("Accedi"), '
+            '#tab-3 a:has-text("Accedi"), a:has-text("Entra con CNS"), '
+            'button:has-text("Accedi con CNS"), button[type="submit"]:has-text("Accedi")'
         ).first
-        if btn_cns.is_visible():
-            self.update_progress(0.25, "In attesa di autenticazione Smart Card / PIN CNS...")
-            btn_cns.click()
+
+        try:
+            if btn_cns.is_visible():
+                self.update_progress(0.28, "Inoltro richiesta autenticazione Smart Card...")
+                self.log("Click sul pulsante 'Entra con CNS' in corso...", "info")
+                btn_cns.click(no_wait_after=True)
+            elif not tab_found:
+                self.log("[Diagnostica CNS] Fallback navigazione diretta a cns.agenziaentrate.gov.it...", "warning")
+                try:
+                    self.page.goto("https://cns.agenziaentrate.gov.it/pi", wait_until="commit", timeout=15000)
+                except Exception as e:
+                    self.log(f"[Diagnostica CNS] Errore goto gateway fallback: {e}", "warning")
+        except Exception as e:
+            self.log(f"[Diagnostica CNS] Errore click 'Entra con CNS': {e}", "error")
+
+        self.update_progress(0.35, "In attesa di autenticazione Smart Card (inserire il PIN se richiesto a video)...")
+        self.log("In attesa dell'inserimento del PIN Smart Card (Bit4id / Windows)...", "info")
 
         t_start = time.time()
-        while time.time() - t_start < timeout:
-            self._check_cancel()
-            if self.page.is_closed():
-                raise InterruptedError("La finestra del browser è stata chiusa.")
-            curr_url = self.page.url
-            if "PortaleWeb/home" in curr_url or "portale.agenziaentrate.gov.it" in curr_url or "ivaservizi" in curr_url:
-                self.is_logged_in = True
-                self.log("Autenticazione CNS completata con successo!", "success")
-                return
-            self.page.wait_for_timeout(300)
+        last_log_t = 0.0
+        last_retry_t = 0.0
+        retry_count = 0
 
-        raise AdeAuthenticationError("Timeout durante l'autenticazione CNS.")
+        try:
+            while time.time() - t_start < timeout:
+                self._check_cancel()
+                if self.page.is_closed():
+                    raise InterruptedError("La finestra del browser è stata chiusa.")
+
+                try:
+                    curr_url = self.page.url.lower()
+                except Exception:
+                    curr_url = ""
+
+                now = time.time()
+                elapsed = int(now - t_start)
+
+                if any(k in curr_url for k in [
+                    "portale.agenziaentrate.gov.it",
+                    "portaleweb/home",
+                    "cambiautenza",
+                    "ivaservizi",
+                    "scelta-utenza",
+                    "scelta_utenza",
+                    "sceltautenza",
+                    "serviziprecompilata",
+                    "cassetto_fiscale",
+                ]):
+                    self.is_logged_in = True
+                    self.log("Autenticazione Smart Card / CNS completata con successo!", "success")
+                    try:
+                        from core.smartcard_detector import get_smartcard_status
+                        sc_st = get_smartcard_status()
+                        if sc_st.cf:
+                            self._cf_logged = sc_st.cf.upper()
+                    except Exception:
+                        pass
+                    return
+
+                is_error_page = "chrome-error" in curr_url or "chromewebdata" in curr_url
+                has_net_timeout = (now - last_net_failure["time"] < 6.0) and (
+                    "err_timed_out" in last_net_failure["error"].lower()
+                    or "err_connection" in last_net_failure["error"].lower()
+                )
+                if (is_error_page or has_net_timeout) and (now - last_retry_t >= 4.0):
+                    last_retry_t = now
+                    retry_count += 1
+                    self.log(
+                        f"[Recupero CNS #{retry_count}] Timeout handshake durante inserimento PIN: finalizzazione connessione...",
+                        "warning",
+                    )
+                    self.update_progress(0.40, "PIN inserito: finalizzazione sessione protetta AdE...")
+                    recovered = False
+                    try:
+                        self.page.reload(wait_until="commit", timeout=12000)
+                        recovered = True
+                    except Exception:
+                        pass
+                    if not recovered or ("chrome-error" in self.page.url.lower() or "chromewebdata" in self.page.url.lower()):
+                        try:
+                            self.page.goto(self.LOGIN_URL, wait_until="domcontentloaded", timeout=15000)
+                            t3 = self.page.locator('#tab-3, a[role="tab"]:has-text("CNS"), a:has-text("CNS")').first
+                            if t3.is_visible(timeout=5000):
+                                t3.click()
+                                self.page.wait_for_timeout(300)
+                            b3 = self.page.locator('#tab-3 button:has-text("Entra con CNS"), #tab-3 button[type="submit"], button:has-text("Entra con CNS")').first
+                            if b3.is_visible(timeout=5000):
+                                b3.click(no_wait_after=True)
+                        except Exception:
+                            pass
+
+                if now - last_log_t >= 4.0:
+                    last_log_t = now
+                    self.log(f"[CNS Watchdog - {elapsed}s] URL: {curr_url}", "info")
+
+                if "cns.agenziaentrate.gov.it" in curr_url:
+                    try:
+                        err_elem = self.page.locator('#error-page, h2:has-text("errore durante l\'accesso con CNS")').first
+                        if err_elem.is_visible():
+                            raise AdeAuthenticationError(
+                                "L'Agenzia delle Entrate ha segnalato che la Smart Card (CNS) non è stata letta.\n"
+                                "Verifica che la carta sia inserita nel lettore e che i dati siano riconosciuti prima di accedere."
+                            )
+                    except AdeAuthenticationError:
+                        raise
+                    except Exception:
+                        pass
+
+                if "iampe" in curr_url or "login" in curr_url:
+                    err_msg = self._detect_login_error()
+                    if err_msg:
+                        raise AdeAuthenticationError(f"Errore autenticazione Smart Card CNS:\n{err_msg}")
+
+                self.page.wait_for_timeout(300)
+        finally:
+            if pin_watcher:
+                try:
+                    pin_watcher.stop()
+                except Exception:
+                    pass
+
+        raise AdeAuthenticationError(
+            "Timeout durante l'autenticazione CNS.\n"
+            "Verifica che il lettore sia connesso, che la smart card sia inserita "
+            "e che il PIN corretto sia stato digitato nella finestra di sistema."
+        )
 
     def seleziona_utenza_lavoro(self, piva: Optional[str] = "", tipo_utenza: str = "Incaricato") -> str:
         """
@@ -632,6 +827,14 @@ class AdeFattureSession:
         self.log("Rilevato Wizard configurazione utenza su IvaServizi...", "info")
         self.update_progress(0.65, "Configurazione utenza di lavoro su IvaServizi...")
 
+        # Attendi che Angular completi il caricamento del Wizard (scomparsa di 'Caricamento in corso...')
+        try:
+            self.page.locator(
+                "#tipoutenza-0, #tipoutenza-1, input[name='tipoutenza'], select:visible, button:has-text('Procedi'):visible, button:has-text('Conferma'):visible"
+            ).first.wait_for(state="visible", timeout=15000)
+        except Exception:
+            pass
+
         effettivo_tipo = getattr(self, "tipo_utenza", tipo_utenza)
         is_incaricato = effettivo_tipo.lower() == "incaricato"
 
@@ -658,10 +861,46 @@ class AdeFattureSession:
         except Exception as e:
             self.log(f"Avviso step 1 wizard: {e}", "debug")
 
-        # Step 2: eventuale scelta P.IVA
+        # Step 2: eventuale scelta P.IVA (sia <select> sia Radio Button, come in Utilita-Corrispettivi)
         try:
-            select_elem = self.page.locator("select").first
-            if select_elem.is_visible():
+            try:
+                self.page.locator(
+                    "select, [role='combobox'], text='SCEGLI PARTITA IVA', text='Selezione partita IVA', button:has-text('Conferma'):visible"
+                ).first.wait_for(state="attached", timeout=10000)
+            except Exception:
+                pass
+
+            select_elem = self.page.locator("select, [role='combobox']").first
+            is_conf_ready = False
+            try:
+                is_conf_ready = self.page.locator("button:has-text('Conferma'):visible").first.is_visible()
+            except Exception:
+                pass
+
+            has_step_select = False
+            try:
+                if select_elem.count() > 0 and not is_conf_ready:
+                    select_elem.wait_for(state="attached", timeout=5000)
+                    has_step_select = True
+                elif select_elem.is_visible():
+                    has_step_select = True
+            except Exception:
+                has_step_select = (select_elem.count() > 0)
+
+            if has_step_select:
+                # Attendi popolamento asincrono delle <option> da Angular
+                for _ in range(25):
+                    opts = select_elem.locator("option").all()
+                    if len(opts) > 1:
+                        has_real_opts = any(
+                            (o.inner_text().strip() or o.get_attribute("value"))
+                            and not any(ign in o.inner_text().lower() for ign in ["scegli", "seleziona", "---"])
+                            for o in opts
+                        )
+                        if has_real_opts:
+                            break
+                    self.page.wait_for_timeout(200)
+
                 options = select_elem.locator("option").all()
                 valid = []
                 for opt in options:
@@ -679,6 +918,7 @@ class AdeFattureSession:
                             chosen = item
                             break
                 if not chosen and len(valid) > 1 and self.company_select_callback:
+                    self.log(f"Rilevate {len(valid)} Partite IVA nel wizard: richiesta selezione utente...", "info")
                     c_val = self.company_select_callback(valid)
                     for item in valid:
                         if c_val in (item["value"], item["piva"], item["text"]):
@@ -691,14 +931,67 @@ class AdeFattureSession:
                     select_elem.select_option(value=chosen["value"])
                     select_elem.dispatch_event("change")
                     self.active_piva = chosen["piva"]
+                    raw_comp = chosen["text"] or chosen["piva"]
+                    clean_comp = re.sub(r"^\s*\d{11}\s*[-–:]\s*", "", raw_comp).strip()
+                    if clean_comp:
+                        self.company_name = clean_comp
                     self.page.wait_for_timeout(400)
 
-                btn_proc2 = self.page.locator("button:has-text('Procedi'):visible").first
+                btn_proc2 = self.page.locator("button:has-text('Procedi'):visible, button[type='submit']:visible, a:has-text('Procedi'):visible").first
                 if btn_proc2.is_visible():
                     btn_proc2.click()
                     self.page.wait_for_timeout(800)
-        except Exception:
-            pass
+            elif not is_conf_ready:
+                radios_piva = self.page.locator("input[type='radio']:visible:not([name='tipoutenza']), [role='radio']:visible").all()
+                if radios_piva:
+                    self.log(f"Rilevati {len(radios_piva)} radio button per selezione utenza/P.IVA nel wizard...", "info")
+                    radio_options = []
+                    for r in radios_piva:
+                        val = (r.get_attribute("value") or "").strip()
+                        r_id = (r.get_attribute("id") or "").strip()
+                        txt = ""
+                        if r_id:
+                            lbl = self.page.locator(f"label[for='{r_id}']").first
+                            if lbl.count() > 0:
+                                txt = lbl.inner_text().strip()
+                        if not txt:
+                            txt = r.evaluate("el => el.parentElement ? el.parentElement.innerText.trim() : ''")
+                        cand = val or txt
+                        num_m = re.search(r"\b\d{11}\b", cand)
+                        p_num = num_m.group(0) if num_m else cand
+                        radio_options.append({
+                            "value": val or p_num,
+                            "text": txt or p_num,
+                            "piva": p_num,
+                            "radio_id": r_id,
+                        })
+
+                    chosen_radio_val = None
+                    if len(radio_options) > 1 and self.company_select_callback:
+                        self.log(f"Apertura finestra di scelta per {len(radio_options)} opzioni Partita IVA...", "info")
+                        chosen_radio_val = self.company_select_callback(radio_options)
+                    if not chosen_radio_val and radio_options:
+                        chosen_radio_val = radio_options[0]["value"]
+
+                    for ropt in radio_options:
+                        if chosen_radio_val in (ropt["value"], ropt["piva"], ropt["text"]):
+                            self.active_piva = ropt["piva"]
+                            raw_comp = ropt["text"] or ropt["piva"]
+                            clean_comp = re.sub(r"^\s*\d{11}\s*[-–:]\s*", "", raw_comp).strip()
+                            if clean_comp:
+                                self.company_name = clean_comp
+                            if ropt.get("radio_id"):
+                                self.page.locator(f"#{ropt['radio_id']}").check(force=True)
+                            else:
+                                self.page.locator(f"input[type='radio'][value='{ropt['value']}']").first.check(force=True)
+                            break
+
+                    btn_proc2 = self.page.locator("button:has-text('Procedi'):visible, button[type='submit']:visible, a:has-text('Procedi'):visible").first
+                    if btn_proc2.is_visible():
+                        btn_proc2.click()
+                        self.page.wait_for_timeout(800)
+        except Exception as e_wiz2:
+            self.log(f"Avviso step 2 wizard: {e_wiz2}", "debug")
 
         # Step 3: Conferma
         try:
@@ -727,7 +1020,8 @@ class AdeFattureSession:
         Esegue il flusso di accesso fino alla Home Consultazione Fatture Elettroniche:
         avvio browser -> login -> selezione utenza -> IvaServizi -> cons-web/home.
         """
-        self.start_browser(headless=headless)
+        eff_headless = False if use_cns else headless
+        self.start_browser(headless=eff_headless)
         if use_cns:
             self.login_cns()
         else:

@@ -1119,9 +1119,9 @@ features, encourage the use of new ones, and provide general guidance.
        */
       partitioningBlobURLInfo: PartitioningBlobURLInfo;
     }
-    export type ElementAccessibilityIssueReason = "DisallowedSelectChild"|"DisallowedOptGroupChild"|"NonPhrasingContentOptionChild"|"InteractiveContentOptionChild"|"InteractiveContentLegendChild"|"InteractiveContentSummaryDescendant";
+    export type ElementAccessibilityIssueReason = "DisallowedSelectChild"|"DisallowedOptGroupChild"|"NonPhrasingContentOptionChild"|"InteractiveContentOptionChild"|"InteractiveContentLegendChild"|"InteractiveContentSummaryDescendant"|"AnchorMenuDescendant"|"InteractiveContentMenuDescendant"|"TextMenuDescendant";
     /**
-     * This issue warns about errors in the select or summary element content model.
+     * This issue warns about errors in the select, summary, or menu element content model.
      */
     export interface ElementAccessibilityIssueDetails {
       nodeId: DOM.BackendNodeId;
@@ -1262,11 +1262,23 @@ Selective Permissions Intervention.
       frameId: Page.FrameId;
     }
     /**
+     * Details for issues about a page that declares viewport-fit=cover, receives
+a non-zero top safe-area inset (e.g. a device cutout or system status bar),
+but does not consume env(safe-area-inset-top) anywhere in its CSS while
+having DOM content likely to be occluded by that inset.
+     */
+    export interface ViewportFitCoverMissingSafeAreaInsetTopIssueDetails {
+      /**
+       * The frame that triggered the issue.
+       */
+      frameId: Page.FrameId;
+    }
+    /**
      * A unique identifier for the type of issue. Each type may use one of the
 optional fields in InspectorIssueDetails to convey more specific
 information about the kind of issue.
      */
-    export type InspectorIssueCode = "CookieIssue"|"MixedContentIssue"|"BlockedByResponseIssue"|"HeavyAdIssue"|"ContentSecurityPolicyIssue"|"SharedArrayBufferIssue"|"CorsIssue"|"QuirksModeIssue"|"PartitioningBlobURLIssue"|"NavigatorUserAgentIssue"|"GenericIssue"|"DeprecationIssue"|"ClientHintIssue"|"FederatedAuthRequestIssue"|"BounceTrackingIssue"|"CookieDeprecationMetadataIssue"|"StylesheetLoadingIssue"|"FederatedAuthUserInfoRequestIssue"|"PropertyRuleIssue"|"SharedDictionaryIssue"|"ElementAccessibilityIssue"|"SRIMessageSignatureIssue"|"UnencodedDigestIssue"|"ConnectionAllowlistIssue"|"UserReidentificationIssue"|"PermissionElementIssue"|"PerformanceIssue"|"SelectivePermissionsInterventionIssue"|"EmailVerificationRequestIssue"|"LazyLoadImageIssue"|"WebInstallIssue";
+    export type InspectorIssueCode = "CookieIssue"|"MixedContentIssue"|"BlockedByResponseIssue"|"HeavyAdIssue"|"ContentSecurityPolicyIssue"|"SharedArrayBufferIssue"|"CorsIssue"|"QuirksModeIssue"|"PartitioningBlobURLIssue"|"NavigatorUserAgentIssue"|"GenericIssue"|"DeprecationIssue"|"ClientHintIssue"|"FederatedAuthRequestIssue"|"BounceTrackingIssue"|"CookieDeprecationMetadataIssue"|"StylesheetLoadingIssue"|"FederatedAuthUserInfoRequestIssue"|"PropertyRuleIssue"|"SharedDictionaryIssue"|"ElementAccessibilityIssue"|"SRIMessageSignatureIssue"|"UnencodedDigestIssue"|"ConnectionAllowlistIssue"|"UserReidentificationIssue"|"PermissionElementIssue"|"PerformanceIssue"|"SelectivePermissionsInterventionIssue"|"EmailVerificationRequestIssue"|"LazyLoadImageIssue"|"WebInstallIssue"|"ViewportFitCoverMissingSafeAreaInsetTopIssue";
     /**
      * This struct holds a list of optional fields with additional information
 specific to the kind of issue. When adding a new issue code, please also
@@ -1304,6 +1316,7 @@ add a new optional field to this type.
       emailVerificationRequestIssueDetails?: EmailVerificationRequestIssueDetails;
       lazyLoadImageIssueDetails?: LazyLoadImageIssueDetails;
       webInstallIssueDetails?: WebInstallIssueDetails;
+      viewportFitCoverMissingSafeAreaInsetTopIssueDetails?: ViewportFitCoverMissingSafeAreaInsetTopIssueDetails;
     }
     /**
      * A unique id for a DevTools inspector issue. Allows other entities (e.g.
@@ -1943,6 +1956,17 @@ by |characteristicId|.
     }
     export type simulateGATTDisconnectionReturnValue = {
     }
+    /**
+     * Simulates the ATT MTU exchange procedure from Bluetooth Core Specification
+Vol 3 Part F 3.4.2 establishing |mtu| for the connection to the peripheral
+with |address|.
+     */
+    export type simulateGATTMtuChangeParameters = {
+      address: string;
+      mtu: number;
+    }
+    export type simulateGATTMtuChangeReturnValue = {
+    }
   }
   
   /**
@@ -1980,7 +2004,7 @@ by |characteristicId|.
        */
       windowState?: WindowState;
     }
-    export type PermissionType = "ar"|"audioCapture"|"automaticFullscreen"|"backgroundFetch"|"backgroundSync"|"cameraPanTiltZoom"|"capturedSurfaceControl"|"clipboardReadWrite"|"clipboardSanitizedWrite"|"displayCapture"|"durableStorage"|"geolocation"|"handTracking"|"idleDetection"|"keyboardLock"|"localFonts"|"localNetwork"|"localNetworkAccess"|"loopbackNetwork"|"midi"|"midiSysex"|"nfc"|"notifications"|"paymentHandler"|"periodicBackgroundSync"|"pointerLock"|"protectedMediaIdentifier"|"sensors"|"smartCard"|"speakerSelection"|"storageAccess"|"topLevelStorageAccess"|"videoCapture"|"vr"|"wakeLockScreen"|"wakeLockSystem"|"webAppInstallation"|"webPrinting"|"windowManagement";
+    export type PermissionType = "ar"|"audioCapture"|"automaticFullscreen"|"backgroundFetch"|"backgroundSync"|"cameraPanTiltZoom"|"capturedSurfaceControl"|"clipboardReadWrite"|"clipboardSanitizedWrite"|"displayCapture"|"durableStorage"|"geolocation"|"handTracking"|"idleDetection"|"keyboardLock"|"localFonts"|"localNetwork"|"localNetworkAccess"|"loopbackNetwork"|"midi"|"midiSysex"|"nfc"|"notifications"|"paymentHandler"|"periodicBackgroundSync"|"pointerLock"|"protectedMediaIdentifier"|"sensors"|"smartCard"|"speakerSelection"|"storageAccess"|"videoCapture"|"vr"|"wakeLockScreen"|"wakeLockSystem"|"webAppInstallation"|"webPrinting"|"windowManagement";
     export type PermissionSetting = "granted"|"denied"|"prompt";
     /**
      * Definition of PermissionDescriptor defined in the Permissions API:
@@ -2265,9 +2289,12 @@ or 'allowAndName'.
       arguments: string[];
     }
     /**
-     * Adds or updates a mock camera in the shared video capture device list for
+     * Adds a mock camera in the shared video capture device list for
 test automation. The mock camera is not scoped to a particular page or
 frame and is removed when the DevTools session that created it disconnects.
+Returns success after the video capture service confirms registration.
+Does not wait for device-list updates or devicechange events in pages.
+Registration failures are reported as errors.
      */
     export type addMockCameraParameters = {
       /**
@@ -2275,6 +2302,9 @@ frame and is removed when the DevTools session that created it disconnects.
 DevTools session. Different sessions can use the same identifier
 without replacing each other's cameras. This is not the
 MediaDeviceInfo.deviceId exposed to the page.
+An identifier that is already registered or being registered in this
+session is rejected. The existing camera or registration attempt is
+left unchanged, including any active streams.
        */
       deviceId: string;
     }
@@ -2412,15 +2442,6 @@ Must be specified if 'width' is omitted.
       commandId: BrowserCommandId;
     }
     export type executeBrowserCommandReturnValue = {
-    }
-    /**
-     * Allows a site to use privacy sandbox features that require enrollment
-without the site actually being enrolled. Only supported on page targets.
-     */
-    export type addPrivacySandboxEnrollmentOverrideParameters = {
-      url: string;
-    }
-    export type addPrivacySandboxEnrollmentOverrideReturnValue = {
     }
     /**
      * Gets the current globally-applied privacy control status
@@ -4492,7 +4513,7 @@ front-end.
     /**
      * Pseudo element type.
      */
-    export type PseudoType = "first-line"|"first-letter"|"checkmark"|"before"|"after"|"expand-icon"|"picker-icon"|"interest-button"|"marker"|"backdrop"|"column"|"selection"|"search-text"|"target-text"|"spelling-error"|"grammar-error"|"highlight"|"first-line-inherited"|"scroll-marker"|"scroll-marker-group"|"scroll-button"|"scrollbar"|"scrollbar-thumb"|"scrollbar-button"|"scrollbar-track"|"scrollbar-track-piece"|"scrollbar-corner"|"resizer"|"input-list-button"|"view-transition"|"view-transition-group"|"view-transition-image-pair"|"view-transition-group-children"|"view-transition-old"|"view-transition-new"|"placeholder"|"file-selector-button"|"details-content"|"picker"|"select-listbox"|"permission-icon"|"overscroll-area-parent"|"overscroll-backdrop"|"skeleton";
+    export type PseudoType = "first-line"|"first-letter"|"checkmark"|"before"|"after"|"expand-icon"|"picker-icon"|"interest-button"|"marker"|"backdrop"|"column"|"selection"|"search-text"|"target-text"|"spelling-error"|"grammar-error"|"highlight"|"first-line-inherited"|"scroll-marker"|"scroll-marker-group"|"scroll-button"|"scrollbar"|"scrollbar-thumb"|"scrollbar-button"|"scrollbar-track"|"scrollbar-track-piece"|"scrollbar-corner"|"resizer"|"input-list-button"|"view-transition"|"view-transition-group"|"view-transition-image-pair"|"view-transition-group-children"|"view-transition-old"|"view-transition-new"|"placeholder"|"file-selector-button"|"details-content"|"picker"|"select-listbox"|"permission-icon"|"overscroll-area-parent"|"skeleton";
     /**
      * Shadow root type.
      */
@@ -7330,19 +7351,6 @@ respective variables to be undefined, even if previously overridden.
       insets: SafeAreaInsets;
     }
     export type setSafeAreaInsetsOverrideReturnValue = {
-    }
-    /**
-     * Overrides virtual keyboard geometry in CSS pixels, relative to the top-level viewport. The
-provided rect is used for navigator.virtualKeyboard.boundingRect, geometrychange events, and
-env(keyboard-inset-*) values on the inspected frame. The override applies independently of
-navigator.virtualKeyboard.overlaysContent so clients can preview overlay geometry without
-mutating page state. Values are rounded to the nearest CSS pixel. Omitting the rect clears the
-override.
-     */
-    export type setVirtualKeyboardGeometryOverrideParameters = {
-      keyboardRect?: DOM.Rect;
-    }
-    export type setVirtualKeyboardGeometryOverrideReturnValue = {
     }
     /**
      * Overrides the values of device screen dimensions (window.screen.width, window.screen.height,
@@ -10580,7 +10588,7 @@ file, data and other requests and responses, their headers, bodies, timing, etc.
     /**
      * Resource type as it was perceived by the rendering engine.
      */
-    export type ResourceType = "Document"|"Stylesheet"|"Image"|"Media"|"Font"|"Script"|"TextTrack"|"XHR"|"Fetch"|"Prefetch"|"EventSource"|"WebSocket"|"Manifest"|"SignedExchange"|"Ping"|"CSPViolationReport"|"Preflight"|"FedCM"|"Other";
+    export type ResourceType = "Document"|"Stylesheet"|"Image"|"Media"|"Font"|"Script"|"TextTrack"|"XHR"|"Fetch"|"Prefetch"|"EventSource"|"WebSocket"|"Manifest"|"SignedExchange"|"Ping"|"CSPViolationReport"|"Preflight"|"FedCM"|"EmailVerification"|"Other";
     /**
      * Unique loader identifier.
      */
@@ -10794,6 +10802,11 @@ request corresponding to the main frame.
        * True when the resource request is ad-related.
        */
       isAdRelated?: boolean;
+      /**
+       * The provenance of an ad resource request, if it is ad-related and
+provenance is available.
+       */
+      adProvenance?: AdProvenance;
     }
     /**
      * Details of a signed certificate timestamp (SCT).
@@ -11164,7 +11177,7 @@ If the opcode isn't 1, then payloadData is a base64 encoded string representing 
       /**
        * Type of this initiator.
        */
-      type: "parser"|"script"|"preload"|"SignedExchange"|"preflight"|"FedCM"|"other";
+      type: "parser"|"script"|"preload"|"SignedExchange"|"preflight"|"FedCM"|"EmailVerification"|"other";
       /**
        * Initiator JavaScript stack trace, set for Script only.
 Requires the Debugger domain to be enabled.
@@ -11949,7 +11962,7 @@ details; this boolean is true if that value is populated.
      * A fetch result for a device bound session creation or refresh.
 LINT.IfChange(DeviceBoundSessionFetchResult)
      */
-    export type DeviceBoundSessionFetchResult = "Success"|"SigningKeyGenerationError"|"AttestationKeyGenerationError"|"SigningError"|"TransientSigningError"|"ServerRequestedTermination"|"InvalidSessionId"|"InvalidChallenge"|"TooManyChallenges"|"InvalidFetcherUrl"|"InvalidRefreshUrl"|"TransientHttpError"|"ScopeOriginSameSiteMismatch"|"RefreshUrlSameSiteMismatch"|"MismatchedSessionId"|"MissingScope"|"NoCredentials"|"SubdomainRegistrationWellKnownUnavailable"|"SubdomainRegistrationUnauthorized"|"SubdomainRegistrationWellKnownMalformed"|"SessionProviderWellKnownUnavailable"|"RelyingPartyWellKnownUnavailable"|"FederatedKeyThumbprintMismatch"|"InvalidFederatedSessionUrl"|"InvalidFederatedKey"|"TooManyRelyingOriginLabels"|"BoundCookieSetForbidden"|"NetError"|"ProxyError"|"EmptySessionConfig"|"InvalidCredentialsConfig"|"InvalidCredentialsType"|"InvalidCredentialsEmptyName"|"InvalidCredentialsCookie"|"PersistentHttpError"|"RegistrationAttemptedChallenge"|"InvalidScopeOrigin"|"ScopeOriginContainsPath"|"RefreshInitiatorNotString"|"RefreshInitiatorInvalidHostPattern"|"InvalidScopeSpecification"|"MissingScopeSpecificationType"|"EmptyScopeSpecificationDomain"|"EmptyScopeSpecificationPath"|"InvalidScopeSpecificationType"|"InvalidScopeIncludeSite"|"MissingScopeIncludeSite"|"FederatedNotAuthorizedByProvider"|"FederatedNotAuthorizedByRelyingParty"|"SessionProviderWellKnownMalformed"|"SessionProviderWellKnownHasProviderOrigin"|"RelyingPartyWellKnownMalformed"|"RelyingPartyWellKnownHasRelyingOrigins"|"InvalidFederatedSessionProviderSessionMissing"|"InvalidFederatedSessionWrongProviderOrigin"|"InvalidCredentialsCookieCreationTime"|"InvalidCredentialsCookieName"|"InvalidCredentialsCookieParsing"|"InvalidCredentialsCookieUnpermittedAttribute"|"InvalidCredentialsCookieInvalidDomain"|"InvalidCredentialsCookiePrefix"|"InvalidScopeRulePath"|"InvalidScopeRuleHostPattern"|"ScopeRuleOriginScopedHostPatternMismatch"|"ScopeRuleSiteScopedHostPatternMismatch"|"SigningQuotaExceeded"|"InvalidConfigJson"|"InvalidFederatedSessionProviderFailedToRestoreKey"|"FailedToUnwrapKey"|"SessionDeletedDuringRefresh"|"CrossOriginRegistrationSiteNotIncluded"|"InvalidPreProvisionedKeyInitiatorMissing"|"PreProvisionedKeyAccessNotGranted"|"PreProvisionedKeyNotFound"|"AttestationCertificationError"|"AttestationSigningError"|"FederatedRegistrationRedirected";
+    export type DeviceBoundSessionFetchResult = "Success"|"SigningKeyGenerationError"|"AttestationKeyGenerationError"|"SigningError"|"TransientSigningError"|"ServerRequestedTermination"|"InvalidSessionId"|"InvalidChallenge"|"TooManyChallenges"|"InvalidFetcherUrl"|"InvalidRefreshUrl"|"TransientHttpError"|"ScopeOriginSameSiteMismatch"|"RefreshUrlSameSiteMismatch"|"MismatchedSessionId"|"MissingScope"|"NoCredentials"|"SubdomainRegistrationWellKnownUnavailable"|"SubdomainRegistrationUnauthorized"|"SubdomainRegistrationWellKnownMalformed"|"SessionProviderWellKnownUnavailable"|"RelyingPartyWellKnownUnavailable"|"FederatedKeyThumbprintMismatch"|"InvalidFederatedSessionUrl"|"InvalidFederatedKey"|"TooManyRelyingOriginLabels"|"BoundCookieSetForbidden"|"NetError"|"ProxyError"|"EmptySessionConfig"|"InvalidCredentialsConfig"|"InvalidCredentialsType"|"InvalidCredentialsEmptyName"|"InvalidCredentialsCookie"|"PersistentHttpError"|"RegistrationAttemptedChallenge"|"InvalidScopeOrigin"|"ScopeOriginContainsPath"|"RefreshInitiatorNotString"|"RefreshInitiatorInvalidHostPattern"|"InvalidScopeSpecification"|"MissingScopeSpecificationType"|"EmptyScopeSpecificationDomain"|"EmptyScopeSpecificationPath"|"InvalidScopeSpecificationType"|"InvalidScopeIncludeSite"|"MissingScopeIncludeSite"|"FederatedNotAuthorizedByProvider"|"FederatedNotAuthorizedByRelyingParty"|"SessionProviderWellKnownMalformed"|"SessionProviderWellKnownHasProviderOrigin"|"RelyingPartyWellKnownMalformed"|"RelyingPartyWellKnownHasRelyingOrigins"|"InvalidFederatedSessionProviderSessionMissing"|"InvalidFederatedSessionWrongProviderOrigin"|"InvalidCredentialsCookieCreationTime"|"InvalidCredentialsCookieName"|"InvalidCredentialsCookieParsing"|"InvalidCredentialsCookieUnpermittedAttribute"|"InvalidCredentialsCookieInvalidDomain"|"InvalidCredentialsCookiePrefix"|"InvalidScopeRulePath"|"InvalidScopeRuleHostPattern"|"ScopeRuleOriginScopedHostPatternMismatch"|"ScopeRuleSiteScopedHostPatternMismatch"|"SigningQuotaExceeded"|"InvalidConfigJson"|"InvalidFederatedSessionProviderFailedToRestoreKey"|"FailedToUnwrapKey"|"SessionDeletedDuringRefresh"|"CrossOriginRegistrationSiteNotIncluded"|"InvalidPreProvisionedKeyInitiatorMissing"|"PreProvisionedKeyAccessNotGranted"|"PreProvisionedKeyNotFound"|"AttestationCertificationError"|"AttestationSigningError"|"FederatedRegistrationRedirected"|"CrossSiteRefreshSessionConfig";
     /**
      * Details about a failed device bound session network request.
      */
@@ -14608,7 +14621,7 @@ supported yet.
 in services/network/public/cpp/permissions_policy/permissions_policy_features.json5.
 LINT.IfChange(PermissionsPolicyFeature)
      */
-    export type PermissionsPolicyFeature = "accelerometer"|"all-screens-capture"|"ambient-light-sensor"|"aria-notify"|"autofill"|"autoplay"|"bluetooth"|"browsing-topics"|"camera"|"captured-surface-control"|"ch-dpr"|"ch-device-memory"|"ch-downlink"|"ch-ect"|"ch-prefers-color-scheme"|"ch-prefers-reduced-motion"|"ch-prefers-reduced-transparency"|"ch-rtt"|"ch-save-data"|"ch-ua"|"ch-ua-arch"|"ch-ua-bitness"|"ch-ua-high-entropy-values"|"ch-ua-platform"|"ch-ua-model"|"ch-ua-mobile"|"ch-ua-form-factors"|"ch-ua-full-version"|"ch-ua-full-version-list"|"ch-ua-platform-version"|"ch-ua-wow64"|"ch-viewport-height"|"ch-viewport-width"|"ch-width"|"clipboard-read"|"clipboard-write"|"compute-pressure"|"controlled-frame"|"cross-origin-isolated"|"deferred-fetch"|"deferred-fetch-minimal"|"device-attributes"|"digital-credentials-create"|"digital-credentials-get"|"direct-sockets"|"direct-sockets-multicast"|"display-capture"|"document-domain"|"encrypted-media"|"execution-while-out-of-viewport"|"execution-while-not-rendered"|"focus-without-user-activation"|"fullscreen"|"frobulate"|"gamepad"|"geolocation"|"gyroscope"|"haptics"|"hid"|"identity-credentials-get"|"idle-detection"|"interest-cohort"|"keyboard-map"|"language-detector"|"language-model"|"local-fonts"|"local-network"|"local-network-access"|"loopback-network"|"magnetometer"|"manual-text"|"media-playback-while-not-visible"|"microphone"|"midi"|"on-device-speech-recognition"|"otp-credentials"|"payment"|"picture-in-picture"|"private-state-token-issuance"|"private-state-token-redemption"|"publickey-credentials-create"|"publickey-credentials-get"|"publickey-credentials-remote-client-data-json"|"rewriter"|"screen-wake-lock"|"serial"|"smart-card"|"speaker-selection"|"storage-access"|"sub-apps"|"summarizer"|"sync-xhr"|"tools"|"translator"|"unbounded-element"|"unload"|"usb"|"usb-unrestricted"|"vertical-scroll"|"web-app-installation"|"webnn"|"web-printing"|"web-share"|"window-management"|"writer"|"xr-spatial-tracking";
+    export type PermissionsPolicyFeature = "accelerometer"|"all-screens-capture"|"ambient-light-sensor"|"aria-notify"|"autofill"|"autoplay"|"bluetooth"|"camera"|"captured-surface-control"|"ch-dpr"|"ch-device-memory"|"ch-downlink"|"ch-ect"|"ch-prefers-color-scheme"|"ch-prefers-reduced-motion"|"ch-prefers-reduced-transparency"|"ch-rtt"|"ch-save-data"|"ch-ua"|"ch-ua-arch"|"ch-ua-bitness"|"ch-ua-high-entropy-values"|"ch-ua-platform"|"ch-ua-model"|"ch-ua-mobile"|"ch-ua-form-factors"|"ch-ua-full-version"|"ch-ua-full-version-list"|"ch-ua-platform-version"|"ch-ua-wow64"|"ch-viewport-height"|"ch-viewport-width"|"ch-width"|"clipboard-read"|"clipboard-write"|"compute-pressure"|"controlled-frame"|"cross-origin-isolated"|"deferred-fetch"|"deferred-fetch-minimal"|"device-attributes"|"digital-credentials-create"|"digital-credentials-get"|"direct-sockets"|"direct-sockets-multicast"|"display-capture"|"document-domain"|"encrypted-media"|"execution-while-out-of-viewport"|"execution-while-not-rendered"|"focus-without-user-activation"|"fullscreen"|"frobulate"|"gamepad"|"geolocation"|"gyroscope"|"haptics"|"hid"|"identity-credentials-get"|"idle-detection"|"keyboard-map"|"language-detector"|"language-model"|"local-fonts"|"local-network"|"local-network-access"|"loopback-network"|"magnetometer"|"manual-text"|"media-playback-while-not-visible"|"microphone"|"midi"|"on-device-speech-recognition"|"otp-credentials"|"payment"|"picture-in-picture"|"private-state-token-issuance"|"private-state-token-redemption"|"publickey-credentials-create"|"publickey-credentials-get"|"publickey-credentials-remote-client-data-json"|"rewriter"|"screen-wake-lock"|"semantic-embedder"|"serial"|"smart-card"|"speaker-selection"|"storage-access"|"sub-apps"|"summarizer"|"sync-xhr"|"tools"|"translator"|"unbounded-element"|"unload"|"usb"|"usb-unrestricted"|"vertical-scroll"|"web-app-installation"|"webnn"|"web-printing"|"web-share"|"window-management"|"writer"|"xr-spatial-tracking";
     /**
      * Reason for a permissions policy feature to be disabled.
      */
@@ -16256,6 +16269,13 @@ loader id does not match the provided id. This prevents accidentally
 reloading an unintended target in case there's a racing navigation.
        */
       loaderId?: Network.LoaderId;
+      /**
+       * If true and the page has POST data, the browser shows the form
+resubmission dialog before the reload. The command returns after the
+user responds to the dialog. If the user cancels the dialog, the
+command returns an error. The default value is false.
+       */
+      checkForRepost?: boolean;
     }
     export type reloadReturnValue = {
     }
@@ -16593,6 +16613,10 @@ traded for a better latency.
        * Maximum frame rate in frames per second.
        */
       frameRate?: number;
+      /**
+       * The area to record. Defaults to `target`.
+       */
+      captureArea?: "target"|"browserWindow";
     }
     export type startScreenRecordingReturnValue = {
       /**
@@ -17058,7 +17082,7 @@ CDP events for them are emitted separately but they share
     /**
      * List of FinalStatus reasons for Prerender2.
      */
-    export type PrerenderFinalStatus = "Activated"|"Destroyed"|"LowEndDevice"|"InvalidSchemeRedirect"|"InvalidSchemeNavigation"|"NavigationRequestBlockedByCsp"|"MojoBinderPolicy"|"RendererProcessCrashed"|"RendererProcessKilled"|"Download"|"TriggerDestroyed"|"NavigationNotCommitted"|"NavigationBadHttpStatus"|"ClientCertRequested"|"NavigationRequestNetworkError"|"CancelAllHostsForTesting"|"DidFailLoad"|"Stop"|"SslCertificateError"|"LoginAuthRequested"|"UaChangeRequiresReload"|"BlockedByClient"|"AudioOutputDeviceRequested"|"MixedContent"|"TriggerBackgrounded"|"MemoryLimitExceeded"|"DataSaverEnabled"|"TriggerUrlHasEffectiveUrl"|"ActivatedBeforeStarted"|"InactivePageRestriction"|"StartFailed"|"TimeoutBackgrounded"|"CrossSiteRedirectInInitialNavigation"|"CrossSiteNavigationInInitialNavigation"|"SameSiteCrossOriginRedirectNotOptInInInitialNavigation"|"SameSiteCrossOriginNavigationNotOptInInInitialNavigation"|"ActivationNavigationParameterMismatch"|"ActivatedInBackground"|"EmbedderHostDisallowed"|"ActivationNavigationDestroyedBeforeSuccess"|"TabClosedByUserGesture"|"TabClosedWithoutUserGesture"|"PrimaryMainFrameRendererProcessCrashed"|"PrimaryMainFrameRendererProcessKilled"|"ActivationFramePolicyNotCompatible"|"PreloadingDisabled"|"BatterySaverEnabled"|"ActivatedDuringMainFrameNavigation"|"PreloadingUnsupportedByWebContents"|"CrossSiteRedirectInMainFrameNavigation"|"CrossSiteNavigationInMainFrameNavigation"|"SameSiteCrossOriginRedirectNotOptInInMainFrameNavigation"|"SameSiteCrossOriginNavigationNotOptInInMainFrameNavigation"|"MemoryPressureOnTrigger"|"MemoryPressureAfterTriggered"|"PrerenderingDisabledByDevTools"|"SpeculationRuleRemoved"|"ActivatedWithAuxiliaryBrowsingContexts"|"MaxNumOfRunningEagerPrerendersExceeded"|"MaxNumOfRunningNonEagerPrerendersExceeded"|"MaxNumOfRunningEmbedderPrerendersExceeded"|"PrerenderingUrlHasEffectiveUrl"|"RedirectedPrerenderingUrlHasEffectiveUrl"|"ActivationUrlHasEffectiveUrl"|"JavaScriptInterfaceAdded"|"JavaScriptInterfaceRemoved"|"AllPrerenderingCanceled"|"WindowClosed"|"SlowNetwork"|"OtherPrerenderedPageActivated"|"V8OptimizerDisabled"|"PrerenderFailedDuringPrefetch"|"BrowsingDataRemoved"|"PrerenderHostReused"|"FormSubmitWhenPrerendering"|"CrossDocumentRestart"|"PrefetchFailedCrossOriginSubframe";
+    export type PrerenderFinalStatus = "Activated"|"Destroyed"|"LowEndDevice"|"InvalidSchemeRedirect"|"InvalidSchemeNavigation"|"NavigationRequestBlockedByCsp"|"MojoBinderPolicy"|"RendererProcessCrashed"|"RendererProcessKilled"|"Download"|"TriggerDestroyed"|"NavigationNotCommitted"|"NavigationBadHttpStatus"|"ClientCertRequested"|"NavigationRequestNetworkError"|"CancelAllHostsForTesting"|"DidFailLoad"|"Stop"|"SslCertificateError"|"LoginAuthRequested"|"UaChangeRequiresReload"|"BlockedByClient"|"AudioOutputDeviceRequested"|"MixedContent"|"TriggerBackgrounded"|"MemoryLimitExceeded"|"DataSaverEnabled"|"TriggerUrlHasEffectiveUrl"|"ActivatedBeforeStarted"|"InactivePageRestriction"|"StartFailed"|"TimeoutBackgrounded"|"CrossSiteRedirectInInitialNavigation"|"CrossSiteNavigationInInitialNavigation"|"SameSiteCrossOriginRedirectNotOptInInInitialNavigation"|"SameSiteCrossOriginNavigationNotOptInInInitialNavigation"|"ActivationNavigationParameterMismatch"|"ActivatedInBackground"|"EmbedderHostDisallowed"|"ActivationNavigationDestroyedBeforeSuccess"|"TabClosedByUserGesture"|"TabClosedWithoutUserGesture"|"PrimaryMainFrameRendererProcessCrashed"|"PrimaryMainFrameRendererProcessKilled"|"ActivationFramePolicyNotCompatible"|"PreloadingDisabled"|"BatterySaverEnabled"|"ActivatedDuringMainFrameNavigation"|"PreloadingUnsupportedByWebContents"|"CrossSiteRedirectInMainFrameNavigation"|"CrossSiteNavigationInMainFrameNavigation"|"SameSiteCrossOriginRedirectNotOptInInMainFrameNavigation"|"SameSiteCrossOriginNavigationNotOptInInMainFrameNavigation"|"MemoryPressureOnTrigger"|"MemoryPressureAfterTriggered"|"PrerenderingDisabledByDevTools"|"SpeculationRuleRemoved"|"ActivatedWithAuxiliaryBrowsingContexts"|"MaxNumOfRunningEagerPrerendersExceeded"|"MaxNumOfRunningNonEagerPrerendersExceeded"|"MaxNumOfRunningEmbedderPrerendersExceeded"|"PrerenderingUrlHasEffectiveUrl"|"RedirectedPrerenderingUrlHasEffectiveUrl"|"ActivationUrlHasEffectiveUrl"|"JavaScriptInterfaceAdded"|"JavaScriptInterfaceRemoved"|"AllPrerenderingCanceled"|"WindowClosed"|"SlowNetwork"|"OtherPrerenderedPageActivated"|"V8OptimizerDisabled"|"PrerenderFailedDuringPrefetch"|"BrowsingDataRemoved"|"PrerenderHostReused"|"FormSubmitWhenPrerendering"|"CrossDocumentRestart"|"PrefetchFailedCrossOriginSubframe"|"UnexpectedMainFrameNavigation"|"AudioOutput";
     /**
      * Preloading status values, see also PreloadingTriggeringOutcome. This
 status is shared by prefetchStatusUpdated and prerenderStatusUpdated.
@@ -18774,7 +18798,13 @@ this is the "ancestor" frame that created the first worker in the nested chain.
       browserContextId?: Browser.BrowserContextID;
       /**
        * Provides additional details for specific target types. For example, for
-the type of "page", this may be set to "prerender".
+the type of "page", this may be set to "prerender", and for "tab", this
+may be set to "unloaded". An unloaded tab has a history entry, but no
+document for it: for example, after the tab was discarded, after
+session restore without load, or after the renderer crashed. The tab
+stays unloaded until a new document commits. A new tab that has not
+navigated is not unloaded. Target.targetInfoChanged reports changes of
+this value for tabs.
        */
       subtype?: string;
       /**
@@ -18895,6 +18925,16 @@ issued multiple times per target if multiple sessions have been attached to it.
       targetId: TargetID;
     }
     export type activateTargetReturnValue = {
+    }
+    /**
+     * Starts loading an unloaded tab target without focusing it and returns
+without waiting for the load to finish. Does nothing if the tab is already
+loaded, is loading, or crashed.
+     */
+    export type loadTargetParameters = {
+      targetId: TargetID;
+    }
+    export type loadTargetReturnValue = {
     }
     /**
      * Attaches to the target with given id.
@@ -19425,11 +19465,40 @@ buffer wrapped around.
     }
     
     /**
+     * Returns a snapshot of the trace data recorded so far by the active tracing
+session, without stopping it. Data sources are flushed before the snapshot
+is taken.
+     */
+    export type cloneParameters = {
+    }
+    export type cloneReturnValue = {
+      /**
+       * A handle of the stream that holds the snapshot as an uncompressed
+Perfetto protobuf trace, regardless of the session's `streamFormat` and
+`streamCompression`.
+       */
+      stream: IO.StreamHandle;
+    }
+    /**
      * Stop trace events collection.
      */
     export type endParameters = {
     }
     export type endReturnValue = {
+    }
+    /**
+     * Flushes the data sources of the active tracing session into its trace
+buffer, e.g. to make data sources that only emit data when flushed (such as
+heap profilers) take a snapshot. The flushed data is part of the trace
+returned by `end` or `clone`.
+     */
+    export type flushParameters = {
+    }
+    export type flushReturnValue = {
+      /**
+       * Whether all data sources acknowledged the flush before it timed out.
+       */
+      success: boolean;
     }
     /**
      * Gets supported tracing categories.
@@ -20160,9 +20229,19 @@ See https://w3c.github.io/webauthn/#signature-counter
      */
     export type InvocationStatus = "Completed"|"Canceled"|"Error";
     /**
+     * Unique identifier of a registered tool. A new identifier is created every time a tool is registered, so a tool that
+is unregistered and then registered again under the same name gets a different identifier. Clients should treat it
+as an opaque string.
+     */
+    export type ToolId = string;
+    /**
      * Definition of a tool that can be invoked.
      */
     export interface Tool {
+      /**
+       * Tool identifier.
+       */
+      toolId: ToolId;
       /**
        * Tool name.
        */
@@ -20175,6 +20254,10 @@ See https://w3c.github.io/webauthn/#signature-counter
        * Schema for the tool's input parameters.
        */
       inputSchema?: { [key: string]: string };
+      /**
+       * Schema for the tool's output structure.
+       */
+      outputSchema?: { [key: string]: string };
       /**
        * Optional annotations for the tool.
        */
@@ -20196,6 +20279,10 @@ See https://w3c.github.io/webauthn/#signature-counter
      * Definition of a tool that was removed.
      */
     export interface RemovedTool {
+      /**
+       * Identifier of the removed tool.
+       */
+      toolId: ToolId;
       /**
        * Tool name.
        */
@@ -20229,10 +20316,6 @@ See https://w3c.github.io/webauthn/#signature-counter
      */
     export type toolInvokedPayload = {
       /**
-       * Name of the tool to invoke.
-       */
-      toolName: string;
-      /**
        * Frame id
        */
       frameId: Page.FrameId;
@@ -20244,6 +20327,16 @@ See https://w3c.github.io/webauthn/#signature-counter
        * The input parameters used for the invocation.
        */
       input: string;
+      /**
+       * Name of the tool to invoke. Missing if the tool was invoked by its identifier, but could not be found (e.g.,
+it was already unregistered), so its name could not be recovered.
+       */
+      toolName?: string;
+      /**
+       * Identifier of the tool to invoke. Missing if the tool was invoked by name, but could not be found, so its
+identifier could not be recovered.
+       */
+      toolId?: ToolId;
     }
     /**
      * Event fired when a tool invocation completes or fails.
@@ -20288,7 +20381,8 @@ all currently registered tools.
     export type disableReturnValue = {
     }
     /**
-     * Invokes a registered tool.
+     * Invokes a registered tool. Exactly one of `toolId` and `toolName` must be specified; the command fails if both or
+neither are.
      */
     export type invokeToolParameters = {
       /**
@@ -20296,9 +20390,16 @@ all currently registered tools.
        */
       frameId: Page.FrameId;
       /**
-       * Name of the tool to invoke.
+       * Identifier of the tool to invoke, as reported in `Tool.toolId`. Invokes exactly that tool, and fails if it is no
+longer registered, even if a different tool has since been registered under the same name.
        */
-      toolName: string;
+      toolId?: ToolId;
+      /**
+       * Name of the tool to invoke. Deprecated: invokes whichever tool is registered under this name when the command
+is handled, which may not be the tool the client observed if the page has since replaced it. Use `toolId`
+instead.
+       */
+      toolName?: string;
       /**
        * Input parameters for the tool, matching the tool's inputSchema.
        */
@@ -20919,6 +21020,23 @@ of scripts is used as end of range.
        * List of the possible breakpoint locations.
        */
       locations: BreakLocation[];
+    }
+    /**
+     * Returns the current scope chain of the given call frame. Unlike the scope chain reported
+with the `paused` event, it reflects changes made to variables since then (e.g. via
+`evaluateOnCallFrame` or `setVariableValue`).
+     */
+    export type getScopeChainParameters = {
+      /**
+       * Call frame identifier to get the scope chain for.
+       */
+      callFrameId: CallFrameId;
+    }
+    export type getScopeChainReturnValue = {
+      /**
+       * Scope chain for the call frame.
+       */
+      scopeChain: Scope[];
     }
     /**
      * Returns source for the script with given id.
@@ -21997,11 +22115,12 @@ NOTE: If you change anything here, make sure to also update
       className?: string;
       /**
        * Remote object value in case of primitive values or JSON values (if it was requested).
+Not set in `deep` serialization mode, see `deepSerializedValue`.
        */
       value?: any;
       /**
        * Primitive value which can not be JSON-stringified does not have `value`, but gets this
-property.
+property. Not set in `deep` serialization mode, see `deepSerializedValue`.
        */
       unserializableValue?: UnserializableValue;
       /**
@@ -23537,6 +23656,7 @@ Error was thrown.
     "BluetoothEmulation.addDescriptor": BluetoothEmulation.addDescriptorParameters;
     "BluetoothEmulation.removeDescriptor": BluetoothEmulation.removeDescriptorParameters;
     "BluetoothEmulation.simulateGATTDisconnection": BluetoothEmulation.simulateGATTDisconnectionParameters;
+    "BluetoothEmulation.simulateGATTMtuChange": BluetoothEmulation.simulateGATTMtuChangeParameters;
     "Browser.setPermission": Browser.setPermissionParameters;
     "Browser.grantPermissions": Browser.grantPermissionsParameters;
     "Browser.resetPermissions": Browser.resetPermissionsParameters;
@@ -23556,7 +23676,6 @@ Error was thrown.
     "Browser.setContentsSize": Browser.setContentsSizeParameters;
     "Browser.setDockTile": Browser.setDockTileParameters;
     "Browser.executeBrowserCommand": Browser.executeBrowserCommandParameters;
-    "Browser.addPrivacySandboxEnrollmentOverride": Browser.addPrivacySandboxEnrollmentOverrideParameters;
     "Browser.getGlobalPrivacyControl": Browser.getGlobalPrivacyControlParameters;
     "Browser.setGlobalPrivacyControl": Browser.setGlobalPrivacyControlParameters;
     "CSS.addRule": CSS.addRuleParameters;
@@ -23704,7 +23823,6 @@ Error was thrown.
     "Emulation.setCPUThrottlingRate": Emulation.setCPUThrottlingRateParameters;
     "Emulation.setDefaultBackgroundColorOverride": Emulation.setDefaultBackgroundColorOverrideParameters;
     "Emulation.setSafeAreaInsetsOverride": Emulation.setSafeAreaInsetsOverrideParameters;
-    "Emulation.setVirtualKeyboardGeometryOverride": Emulation.setVirtualKeyboardGeometryOverrideParameters;
     "Emulation.setDeviceMetricsOverride": Emulation.setDeviceMetricsOverrideParameters;
     "Emulation.setDevicePostureOverride": Emulation.setDevicePostureOverrideParameters;
     "Emulation.clearDevicePostureOverride": Emulation.clearDevicePostureOverrideParameters;
@@ -24040,6 +24158,7 @@ Error was thrown.
     "SystemInfo.getFeatureState": SystemInfo.getFeatureStateParameters;
     "SystemInfo.getProcessInfo": SystemInfo.getProcessInfoParameters;
     "Target.activateTarget": Target.activateTargetParameters;
+    "Target.loadTarget": Target.loadTargetParameters;
     "Target.attachToTarget": Target.attachToTargetParameters;
     "Target.attachToBrowserTarget": Target.attachToBrowserTargetParameters;
     "Target.closeTarget": Target.closeTargetParameters;
@@ -24060,7 +24179,9 @@ Error was thrown.
     "Target.openDevTools": Target.openDevToolsParameters;
     "Tethering.bind": Tethering.bindParameters;
     "Tethering.unbind": Tethering.unbindParameters;
+    "Tracing.clone": Tracing.cloneParameters;
     "Tracing.end": Tracing.endParameters;
+    "Tracing.flush": Tracing.flushParameters;
     "Tracing.getCategories": Tracing.getCategoriesParameters;
     "Tracing.getTrackEventDescriptor": Tracing.getTrackEventDescriptorParameters;
     "Tracing.recordClockSyncMarker": Tracing.recordClockSyncMarkerParameters;
@@ -24094,6 +24215,7 @@ Error was thrown.
     "Debugger.enable": Debugger.enableParameters;
     "Debugger.evaluateOnCallFrame": Debugger.evaluateOnCallFrameParameters;
     "Debugger.getPossibleBreakpoints": Debugger.getPossibleBreakpointsParameters;
+    "Debugger.getScopeChain": Debugger.getScopeChainParameters;
     "Debugger.getScriptSource": Debugger.getScriptSourceParameters;
     "Debugger.disassembleWasmModule": Debugger.disassembleWasmModuleParameters;
     "Debugger.nextWasmDisassemblyChunk": Debugger.nextWasmDisassemblyChunkParameters;
@@ -24216,6 +24338,7 @@ Error was thrown.
     "BluetoothEmulation.addDescriptor": BluetoothEmulation.addDescriptorReturnValue;
     "BluetoothEmulation.removeDescriptor": BluetoothEmulation.removeDescriptorReturnValue;
     "BluetoothEmulation.simulateGATTDisconnection": BluetoothEmulation.simulateGATTDisconnectionReturnValue;
+    "BluetoothEmulation.simulateGATTMtuChange": BluetoothEmulation.simulateGATTMtuChangeReturnValue;
     "Browser.setPermission": Browser.setPermissionReturnValue;
     "Browser.grantPermissions": Browser.grantPermissionsReturnValue;
     "Browser.resetPermissions": Browser.resetPermissionsReturnValue;
@@ -24235,7 +24358,6 @@ Error was thrown.
     "Browser.setContentsSize": Browser.setContentsSizeReturnValue;
     "Browser.setDockTile": Browser.setDockTileReturnValue;
     "Browser.executeBrowserCommand": Browser.executeBrowserCommandReturnValue;
-    "Browser.addPrivacySandboxEnrollmentOverride": Browser.addPrivacySandboxEnrollmentOverrideReturnValue;
     "Browser.getGlobalPrivacyControl": Browser.getGlobalPrivacyControlReturnValue;
     "Browser.setGlobalPrivacyControl": Browser.setGlobalPrivacyControlReturnValue;
     "CSS.addRule": CSS.addRuleReturnValue;
@@ -24383,7 +24505,6 @@ Error was thrown.
     "Emulation.setCPUThrottlingRate": Emulation.setCPUThrottlingRateReturnValue;
     "Emulation.setDefaultBackgroundColorOverride": Emulation.setDefaultBackgroundColorOverrideReturnValue;
     "Emulation.setSafeAreaInsetsOverride": Emulation.setSafeAreaInsetsOverrideReturnValue;
-    "Emulation.setVirtualKeyboardGeometryOverride": Emulation.setVirtualKeyboardGeometryOverrideReturnValue;
     "Emulation.setDeviceMetricsOverride": Emulation.setDeviceMetricsOverrideReturnValue;
     "Emulation.setDevicePostureOverride": Emulation.setDevicePostureOverrideReturnValue;
     "Emulation.clearDevicePostureOverride": Emulation.clearDevicePostureOverrideReturnValue;
@@ -24719,6 +24840,7 @@ Error was thrown.
     "SystemInfo.getFeatureState": SystemInfo.getFeatureStateReturnValue;
     "SystemInfo.getProcessInfo": SystemInfo.getProcessInfoReturnValue;
     "Target.activateTarget": Target.activateTargetReturnValue;
+    "Target.loadTarget": Target.loadTargetReturnValue;
     "Target.attachToTarget": Target.attachToTargetReturnValue;
     "Target.attachToBrowserTarget": Target.attachToBrowserTargetReturnValue;
     "Target.closeTarget": Target.closeTargetReturnValue;
@@ -24739,7 +24861,9 @@ Error was thrown.
     "Target.openDevTools": Target.openDevToolsReturnValue;
     "Tethering.bind": Tethering.bindReturnValue;
     "Tethering.unbind": Tethering.unbindReturnValue;
+    "Tracing.clone": Tracing.cloneReturnValue;
     "Tracing.end": Tracing.endReturnValue;
+    "Tracing.flush": Tracing.flushReturnValue;
     "Tracing.getCategories": Tracing.getCategoriesReturnValue;
     "Tracing.getTrackEventDescriptor": Tracing.getTrackEventDescriptorReturnValue;
     "Tracing.recordClockSyncMarker": Tracing.recordClockSyncMarkerReturnValue;
@@ -24773,6 +24897,7 @@ Error was thrown.
     "Debugger.enable": Debugger.enableReturnValue;
     "Debugger.evaluateOnCallFrame": Debugger.evaluateOnCallFrameReturnValue;
     "Debugger.getPossibleBreakpoints": Debugger.getPossibleBreakpointsReturnValue;
+    "Debugger.getScopeChain": Debugger.getScopeChainReturnValue;
     "Debugger.getScriptSource": Debugger.getScriptSourceReturnValue;
     "Debugger.disassembleWasmModule": Debugger.disassembleWasmModuleReturnValue;
     "Debugger.nextWasmDisassemblyChunk": Debugger.nextWasmDisassemblyChunkReturnValue;
