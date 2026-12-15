@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 APP_NAME = "Utilità Fatture AdE"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 
 def _is_file_writable(file_path: Path) -> bool:
@@ -204,7 +204,7 @@ DEFAULT_CONFIG = {
     "cf": "",
     "password": "",
     "pin": "",
-    "save_credentials": True,
+    "save_credentials": False,
     "piva": "",
     "tipo_utenza": "Incaricato",
     "headless": True,

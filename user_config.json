@@ -1,8 +1,8 @@
 {
-  "cf": "MNCCRL79L26E038B",
-  "password": "CARLO037",
-  "pin": "8486108097",
-  "save_credentials": true,
+  "cf": "",
+  "password": "",
+  "pin": "",
+  "save_credentials": false,
   "piva": "",
   "tipo_utenza": "Incaricato",
   "headless": true,

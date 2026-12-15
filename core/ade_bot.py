@@ -7,9 +7,13 @@ import queue
 import base64
 import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from datetime import datetime, date
 from typing import Optional, List, Dict, Any, Callable
+
+import requests
+from requests.adapters import HTTPAdapter
 
 from playwright.sync_api import (
     sync_playwright,
@@ -82,6 +86,7 @@ class AdeFattureSession:
         self.tipo_utenza: str = "Incaricato"
         self._captured_invoices_json: List[Dict[str, Any]] = []
         self._last_invoices_rows: List[Dict[str, Any]] = []
+        self._period_cache: Dict[tuple, List[Dict[str, Any]]] = {}
 
     def log(self, message: str, level: str = "info"):
         try:
@@ -769,6 +774,7 @@ class AdeFattureSession:
         tipo_fattura: str = "emesse",
         date_from: str = "",
         date_to: str = "",
+        force_refresh: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Naviga su 'Le tue fatture emesse' o 'Le tue fatture ricevute', applica il filtro periodo
@@ -783,21 +789,30 @@ class AdeFattureSession:
         link_text = "Le tue fatture ricevute" if tipo_clean == "ricevute" else "Le tue fatture emesse"
         target_url = self.IVASERVIZI_RICEVUTE_URL if tipo_clean == "ricevute" else self.IVASERVIZI_EMESSE_URL
 
+        cache_key = (tipo_clean, (date_from or "").strip(), (date_to or "").strip())
+        if not force_refresh and cache_key in self._period_cache:
+            cached = list(self._period_cache[cache_key])
+            self._last_invoices_rows = cached
+            self.update_progress(1.0, f"Caricate {len(cached)} {label_tipo.lower()} (cache).")
+            self.log(f"Caricate {len(cached)} {label_tipo.lower()} dalla cache di sessione.", "success")
+            return cached
+
         self.update_progress(0.82, f"Apertura elenco '{label_tipo}'...")
         self.log(f"Navigazione verso '{link_text}'...", "info")
         self._captured_invoices_json = []
 
         # Se siamo sulla home di cons-web, clicca il link visibile; altrimenti naviga direttamente
-        if f"/fatture/{tipo_clean}" not in self.page.url.lower():
+        already_on_page = f"/fatture/{tipo_clean}" in self.page.url.lower()
+        if not already_on_page:
             link_loc = self.page.locator(f"a:has-text('{link_text}'):visible").first
             if link_loc.count() > 0 and link_loc.is_visible():
                 link_loc.click()
             else:
                 self.page.goto(target_url, wait_until="domcontentloaded", timeout=20000)
 
-        # Attendi caricamento form di ricerca o tabella
-        self.page.wait_for_timeout(1200)
-        self._wait_network_idle(2500)
+            # Attendi caricamento form di ricerca o tabella solo al primo ingresso sulla pagina
+            self.page.wait_for_timeout(800)
+            self._wait_network_idle(2000)
 
         # Applica filtro date (e avvia la ricerca sul portale)
         if date_from and date_to:
@@ -805,7 +820,7 @@ class AdeFattureSession:
         else:
             # Se non sono state passate date, clicca comunque 'Cerca' se siamo sul form di ricerca
             try:
-                btn_cerca = self.page.locator("button:has-text('Cerca'):visible").first
+                btn_cerca = self.page.locator("button:text-is('Cerca'):visible").first
                 if btn_cerca.is_visible():
                     btn_cerca.click()
                     self.page.wait_for_timeout(1200)
@@ -816,6 +831,7 @@ class AdeFattureSession:
         self.update_progress(0.92, f"Lettura elenco {label_tipo}...")
         rows = self._estrai_righe_fatture_tabella(tipo_clean)
         self._last_invoices_rows = rows
+        self._period_cache[cache_key] = list(rows)
         self.update_progress(1.0, f"Trovate {len(rows)} {label_tipo.lower()}.")
         self.log(f"Caricate {len(rows)} {label_tipo.lower()} per il periodo richiesto.", "success")
         return rows
@@ -826,21 +842,24 @@ class AdeFattureSession:
         dt = date_to.strip()
         self.log(f"Applicazione filtro periodo: {df} — {dt}...", "info")
 
-        # Alcune viste cons-web hanno un pulsante "Cambia periodo" / "Filtra" per aprire i campi data
-        for toggle_sel in [
-            "button:has-text('Cambia periodo')",
-            "button:has-text('Filtra')",
-            "a:has-text('Cambia periodo')",
-            "button:has-text('Modifica ricerca')",
-        ]:
-            try:
-                btn = self.page.locator(toggle_sel).first
-                if btn.is_visible():
-                    btn.click()
-                    self.page.wait_for_timeout(500)
-                    break
-            except Exception:
-                pass
+        # Se i campi #dal/#al sono dentro l'accordion 'Ricerca' chiuso dopo una ricerca precedente, espandilo
+        try:
+            if not self.page.locator("#dal:visible, input[name='dal']:visible").first.is_visible():
+                for toggle_sel in [
+                    "button:has-text('Ricerca'):visible",
+                    "button:has-text('Cambia periodo'):visible",
+                    "button:has-text('Filtra'):visible",
+                    "a:has-text('Cambia periodo'):visible",
+                    "button:has-text('Modifica ricerca'):visible",
+                ]:
+                    btn = self.page.locator(toggle_sel).first
+                    if btn.is_visible():
+                        btn.click()
+                        self.page.wait_for_timeout(500)
+                        if self.page.locator("#dal:visible, input[name='dal']:visible").first.is_visible():
+                            break
+        except Exception:
+            pass
 
         def _to_iso(d_str: str) -> str:
             parts = d_str.replace("-", "/").split("/")
@@ -865,8 +884,11 @@ class AdeFattureSession:
                 if inp_f.is_visible() and inp_t.is_visible():
                     t_f = (inp_f.get_attribute("type") or "").lower()
                     t_t = (inp_t.get_attribute("type") or "").lower()
+                    max_al = (inp_t.get_attribute("max") or "").strip() or date.today().strftime("%Y-%m-%d")
+                    eff_iso_dt = min(iso_dt, max_al) if re.match(r"^\d{4}-\d{2}-\d{2}$", iso_dt) and re.match(r"^\d{4}-\d{2}-\d{2}$", max_al) else iso_dt
+                    eff_dt = "/".join(reversed(eff_iso_dt.split("-"))) if eff_iso_dt != iso_dt and "-" in eff_iso_dt else dt
                     inp_f.fill(iso_df if t_f == "date" else df)
-                    inp_t.fill(iso_dt if t_t == "date" else dt)
+                    inp_t.fill(eff_iso_dt if t_t == "date" else eff_dt)
                     inp_f.dispatch_event("input")
                     inp_t.dispatch_event("input")
                     inp_f.dispatch_event("change")
@@ -878,18 +900,27 @@ class AdeFattureSession:
 
         if filled:
             for btn_sel in [
-                "button:has-text('Cerca'):visible",
-                "button:has-text('Applica'):visible",
-                "button:has-text('Filtra'):visible",
+                "button:text-is('Cerca'):visible",
+                "button:text-is('Applica'):visible",
+                "button[type='submit']:text-is('Cerca'):visible",
                 "button[type='submit']:visible",
             ]:
                 try:
                     b = self.page.locator(btn_sel).first
                     if b.is_visible() and b.is_enabled():
+                        self._check_cancel()
                         self._captured_invoices_json = []
-                        b.click()
-                        self.page.wait_for_timeout(1500)
-                        self._wait_network_idle(3000)
+                        try:
+                            with self.page.expect_response(
+                                lambda r: "/cons-services/rs/fe/" in r.url and r.status == 200,
+                                timeout=12000,
+                            ):
+                                b.click()
+                            self.page.wait_for_timeout(250)
+                        except Exception:
+                            self.page.wait_for_timeout(1000)
+                            self._wait_network_idle(2000)
+                        self._check_cancel()
                         break
                 except Exception:
                     pass
@@ -908,9 +939,10 @@ class AdeFattureSession:
                 opts = page_size_sel.locator("option").all()
                 if opts:
                     last_val = opts[-1].get_attribute("value") or opts[-1].inner_text().strip()
-                    page_size_sel.select_option(value=last_val)
-                    self.page.wait_for_timeout(1000)
-                    self._wait_network_idle(2000)
+                    if page_size_sel.input_value() != last_val:
+                        page_size_sel.select_option(value=last_val)
+                        self.page.wait_for_timeout(700)
+                        self._wait_network_idle(1500)
         except Exception:
             pass
 
@@ -1028,6 +1060,7 @@ class AdeFattureSession:
         date_from: str = "",
         date_to: str = "",
         export_csv: bool = True,
+        selected_only: bool = False,
     ) -> Dict[str, Any]:
         """
         Per ciascuna fattura selezionata:
@@ -1055,28 +1088,117 @@ class AdeFattureSession:
         failed_items: List[str] = []
         used_names: Dict[str, int] = {}
 
+        # Prepara i nomi file deterministici prima dell'esecuzione parallela
+        jobs: List[Dict[str, Any]] = []
         for idx, inv in enumerate(invoices):
-            self._check_cancel()
             num = (inv.get("numero") or f"fattura_{idx+1}").strip()
             dt_em = inv.get("data_emissione") or ""
-
-            self.update_progress(
-                idx / max(1, total),
-                f"Scaricamento XML ({idx + 1}/{total}): Fattura n. {num} del {dt_em}...",
-            )
-            self.log(f"[{idx + 1}/{total}] Scaricamento XML fattura n. {num} del {dt_em}...", "info")
-
             num_clean = sanitize_filename(num, 80) or f"fattura_{idx+1}"
             count = used_names.get(num_clean.lower(), 0) + 1
             used_names[num_clean.lower()] = count
             file_stem = num_clean if count == 1 else f"{num_clean}_{count}"
             dest_xml = dest_dir / f"{file_stem}.xml"
 
+            href = (inv.get("dettaglio_href") or "").strip()
+            raw_fid = href.rstrip("/").split("/")[-1] if href else ""
+            if raw_fid and raw_fid.startswith("0") and len(raw_fid) > 4 and not raw_fid[1].isdigit():
+                api_fid = raw_fid[1:]
+            else:
+                api_fid = raw_fid
+
+            jobs.append({
+                "idx": idx,
+                "inv": inv,
+                "num": num,
+                "dt_em": dt_em,
+                "file_stem": file_stem,
+                "dest_xml": dest_xml,
+                "api_fid": api_fid,
+            })
+
+        # Estrai token e cookie una sola volta per download parallelo HTTP diretto
+        auth_headers = self.page.evaluate("""() => {
+            const h = {};
+            ['x-appl', 'x-b2bcookie', 'x-token'].forEach(k => {
+                const v = window.localStorage.getItem(k);
+                if (v) h[k] = v;
+            });
+            return h;
+        }""") or {}
+        cookies = self.context.cookies() if self.context else []
+
+        req_sess = requests.Session()
+        req_sess.mount("https://", HTTPAdapter(pool_connections=8, pool_maxsize=8))
+        for c in cookies:
+            req_sess.cookies.set(c["name"], c["value"], domain=c.get("domain", ""), path=c.get("path", "/"))
+        req_sess.headers.update({
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": "*/*",
+            **auth_headers,
+        })
+
+        def _download_one_http(job: Dict[str, Any]) -> Path:
+            self._check_cancel()
+            fid = job["api_fid"]
+            if not fid:
+                raise RuntimeError("ID file non presente per download HTTP diretto.")
+            url = f"https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs/fatture/file/{fid}?v={int(time.time()*1000)}&tipoFile=FILE_FATTURA&download=1"
+            resp = req_sess.get(url, timeout=20)
+            if resp.status_code != 200 or not resp.content:
+                raise RuntimeError(f"HTTP {resp.status_code}")
+            disp = resp.headers.get("content-disposition", "")
+            ext = ".xml.p7m" if ".p7m" in disp.lower() else ".xml"
+            tmp_path = dest_dir / f"__tmp_{job['idx']}_{job['file_stem']}{ext}"
+            with open(tmp_path, "wb") as f_tmp:
+                f_tmp.write(resp.content)
             try:
-                tmp_path = self._download_xml_via_ade(inv, dest_dir, f"__tmp_{idx}_{file_stem}")
+                xml_bytes = get_invoice_xml_bytes(tmp_path)
+                with open(job["dest_xml"], "wb") as f_out:
+                    f_out.write(xml_bytes)
+            finally:
+                if tmp_path.exists():
+                    try:
+                        tmp_path.unlink()
+                    except Exception:
+                        pass
+            return job["dest_xml"]
+
+        max_workers = min(6, max(1, total))
+        completed_cnt = 0
+        fallback_jobs: List[Dict[str, Any]] = []
+        self.log(f"Avvio scaricamento parallelo ({max_workers} worker) per {total} XML...", "info")
+
+        try:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                fut_map = {pool.submit(_download_one_http, j): j for j in jobs}
+                for fut in as_completed(fut_map):
+                    self._check_cancel()
+                    job = fut_map[fut]
+                    try:
+                        saved_path = fut.result()
+                        completed_cnt += 1
+                        downloaded_files.append(str(saved_path))
+                        self.update_progress(
+                            0.94 * (completed_cnt / max(1, total)),
+                            f"Scaricamento XML ({completed_cnt}/{total}): Fattura n. {job['num']}...",
+                        )
+                        self.log(f"[{completed_cnt}/{total}] XML salvato: {saved_path.name}", "success")
+                    except InterruptedError:
+                        raise
+                    except Exception:
+                        fallback_jobs.append(job)
+        finally:
+            req_sess.close()
+
+        # Eventuale fallback su Playwright per singole fatture non riuscite via HTTP diretto
+        for job in fallback_jobs:
+            self._check_cancel()
+            num, dt_em = job["num"], job["dt_em"]
+            try:
+                tmp_path = self._download_xml_via_ade(job["inv"], dest_dir, f"__tmp_{job['idx']}_{job['file_stem']}")
                 try:
                     xml_bytes = get_invoice_xml_bytes(tmp_path)
-                    with open(dest_xml, "wb") as f_out:
+                    with open(job["dest_xml"], "wb") as f_out:
                         f_out.write(xml_bytes)
                 finally:
                     if tmp_path.exists():
@@ -1084,9 +1206,13 @@ class AdeFattureSession:
                             tmp_path.unlink()
                         except Exception:
                             pass
-
-                downloaded_files.append(str(dest_xml))
-                self.log(f"XML salvato: {dest_xml.name}", "success")
+                completed_cnt += 1
+                downloaded_files.append(str(job["dest_xml"]))
+                self.update_progress(
+                    0.94 * (completed_cnt / max(1, total)),
+                    f"Scaricamento XML ({completed_cnt}/{total}): Fattura n. {num}...",
+                )
+                self.log(f"[{completed_cnt}/{total}] XML salvato (fallback): {job['dest_xml'].name}", "success")
             except InterruptedError:
                 raise
             except Exception as e:
@@ -1094,12 +1220,20 @@ class AdeFattureSession:
                 self.log(f"Errore scaricamento XML fattura n. {num}: {e}", "error")
 
         csv_path_str = ""
+        xlsx_path_str = ""
         if export_csv:
-            self.update_progress(0.95, "Esportazione tabella CSV dal portale AdE...")
+            self._check_cancel()
+            self.update_progress(0.95, "Esportazione tabella CSV e XLSX...")
             try:
-                csv_path = self._esporta_tabella_csv(dest_dir, folder_name, invoices)
+                csv_path = self._esporta_tabella_csv(dest_dir, folder_name, invoices, filter_to_rows=selected_only)
                 csv_path_str = str(csv_path)
                 self.log(f"CSV esportato: {csv_path.name}", "success")
+                try:
+                    xlsx_path = self._genera_xlsx_da_csv(csv_path, dest_dir / f"Riepilogo_{folder_name}.xlsx")
+                    xlsx_path_str = str(xlsx_path)
+                    self.log(f"XLSX pronto per stampa A4 generato: {xlsx_path.name}", "success")
+                except Exception as xlsx_err:
+                    self.log(f"Avviso generazione XLSX: {xlsx_err}", "warning")
             except Exception as csv_err:
                 self.log(f"Avviso esportazione CSV: {csv_err}", "warning")
 
@@ -1110,14 +1244,23 @@ class AdeFattureSession:
             "failed_items": failed_items,
             "files": downloaded_files,
             "csv_file": csv_path_str,
+            "xlsx_file": xlsx_path_str,
             "dest_dir": str(dest_dir),
         }
 
-    def _esporta_tabella_csv(self, dest_dir: Path, base_name: str, fallback_rows: List[Dict[str, Any]]) -> Path:
+    def _esporta_tabella_csv(
+        self,
+        dest_dir: Path,
+        base_name: str,
+        fallback_rows: List[Dict[str, Any]],
+        filter_to_rows: bool = False,
+    ) -> Path:
         """
         Clicca su 'Esporta la tabella' su cons-web, inserisce il nome del file e clicca 'Esporta'.
+        Se filter_to_rows è True, filtra il CSV scaricato mantenendo solo le fatture selezionate/scaricate.
         Se la modale AdE non risponde, genera il CSV localmente dalle righe estratte.
         """
+        import csv
         dest_csv = dest_dir / f"{base_name}.csv"
         try:
             btn_exp = self.page.locator("button:has-text('Esporta la tabella'):visible, a:has-text('Esporta la tabella'):visible").first
@@ -1134,27 +1277,206 @@ class AdeFattureSession:
                 btn_confirm.click()
             dl = dl_info.value
             dl.save_as(str(dest_csv))
+
+            if filter_to_rows and fallback_rows:
+                self._filtra_csv_per_fatture(dest_csv, fallback_rows)
             return dest_csv
         except Exception as e:
             self.log(f"Fallback generazione CSV locale ({e})...", "debug")
-            import csv
             with open(dest_csv, "w", encoding="utf-8-sig", newline="") as f:
                 writer = csv.writer(f, delimiter=";")
                 writer.writerow([
-                    "Tipo fattura / Tipo documento", "Numero fattura / Documento",
-                    "Data emissione", "Identificativo controparte",
-                    "Imponibile / Importo", "Imposta", "SdI / File",
-                    "Consegna / Ricezione", "Bollo virtuale",
+                    "Tipo fattura", "Tipo documento", "Numero fattura / Documento",
+                    "Data emissione", "Data trasmissione",
+                    "Codice fiscale fornitore", "Partita IVA fornitore", "Denominazione fornitore",
+                    "Codice fiscale cliente", "Partita IVA cliente", "Denominazione cliente",
+                    "Imponibile", "Imposta", "Sdi/file", "Fattura consegnata",
+                    "Data ricezione", "Bollo virtuale",
                 ])
                 for r in fallback_rows:
                     writer.writerow([
-                        r.get("tipo_documento", ""), r.get("numero", ""),
-                        r.get("data_emissione", ""), r.get("controparte_id", ""),
-                        r.get("imponibile", ""), r.get("imposta", ""),
-                        r.get("id_sdi", ""), r.get("stato_consegna", ""),
+                        r.get("tipo_fattura", ""),
+                        r.get("tipo_documento", ""),
+                        r.get("numero", ""),
+                        r.get("data_emissione", ""),
+                        "",
+                        "",
+                        r.get("controparte_id", ""),
+                        r.get("controparte_id", ""),
+                        "", "", "",
+                        r.get("imponibile", ""),
+                        r.get("imposta", ""),
+                        r.get("id_sdi", ""),
+                        r.get("stato_consegna", ""),
+                        "",
                         r.get("bollo", ""),
                     ])
             return dest_csv
+
+    @staticmethod
+    def _filtra_csv_per_fatture(csv_path: Path, target_rows: List[Dict[str, Any]]):
+        """Filtra il CSV ufficiale AdE mantenendo intestazione e sole righe delle fatture selezionate."""
+        import csv
+        raw_bytes = csv_path.read_bytes()
+        text = None
+        for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+            try:
+                text = raw_bytes.decode(enc)
+                break
+            except Exception:
+                continue
+        if text is None:
+            return
+
+        lines = text.splitlines()
+        if len(lines) <= 1:
+            return
+        delim = ";" if lines[0].count(";") >= lines[0].count(",") else ","
+        rows = list(csv.reader(lines, delimiter=delim))
+        if len(rows) <= 1:
+            return
+
+        header = rows[0]
+        sdi_idx = next((i for i, h in enumerate(header) if "sdi" in h.lower()), None)
+        num_idx = next((i for i, h in enumerate(header) if "numero" in h.lower()), None)
+        dt_idx = next((i for i, h in enumerate(header) if "data emiss" in h.lower()), None)
+
+        target_sdis = {str(r.get("id_sdi", "")).strip().lstrip("'") for r in target_rows if r.get("id_sdi")}
+        target_pairs = {
+            (str(r.get("numero", "")).strip().lstrip("'"), str(r.get("data_emissione", "")).strip().lstrip("'"))
+            for r in target_rows if r.get("numero")
+        }
+
+        filtered = [header]
+        for row in rows[1:]:
+            matched = False
+            if sdi_idx is not None and sdi_idx < len(row):
+                val_sdi = row[sdi_idx].strip().lstrip("'")
+                if val_sdi and val_sdi in target_sdis:
+                    matched = True
+            if not matched and num_idx is not None and num_idx < len(row):
+                v_num = row[num_idx].strip().lstrip("'")
+                v_dt = row[dt_idx].strip().lstrip("'") if (dt_idx is not None and dt_idx < len(row)) else ""
+                if (v_num, v_dt) in target_pairs or (not v_dt and any(v_num == p[0] for p in target_pairs)):
+                    matched = True
+            if matched:
+                filtered.append(row)
+
+        with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f, delimiter=delim)
+            writer.writerows(filtered)
+
+    @staticmethod
+    def _genera_xlsx_da_csv(csv_path: Path, xlsx_path: Path) -> Path:
+        """
+        Genera un file .xlsx dal CSV mantenendo solo le colonne B, C, D, H, K, L, M, P
+        (indici 1, 2, 3, 7, 10, 11, 12, 15) formattato per stampa B/N su A4 orizzontale.
+        """
+        import csv
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+
+        raw_bytes = csv_path.read_bytes()
+        text = None
+        for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+            try:
+                text = raw_bytes.decode(enc)
+                break
+            except Exception:
+                continue
+        if text is None:
+            raise RuntimeError("Impossibile decodificare il CSV per generare il file XLSX.")
+
+        lines = text.splitlines()
+        if not lines:
+            raise RuntimeError("CSV vuoto.")
+        delim = ";" if lines[0].count(";") >= lines[0].count(",") else ","
+        all_rows = list(csv.reader(lines, delimiter=delim))
+
+        # Colonne B(1), C(2), D(3), H(7), K(10), L(11), M(12), P(15)
+        keep_indices = [1, 2, 3, 7, 10, 11, 12, 15]
+        numeric_source_indices = {11, 12}  # L=Imponibile, M=Imposta
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Fatture"
+
+        thin = Side(border_style="thin", color="000000")
+        border_cell = Border(left=thin, right=thin, top=thin, bottom=thin)
+        header_fill = PatternFill(start_color="D9D9D9", end_color="D9D9D9", fill_type="solid")
+        zebra_fill = PatternFill(start_color="F2F2F2", end_color="F2F2F2", fill_type="solid")
+        header_font = Font(name="Calibri", size=14, bold=True, color="000000")
+        body_font = Font(name="Calibri", size=13, color="000000")
+
+        col_widths = [14] * len(keep_indices)
+        for r_idx, src_row in enumerate(all_rows, start=1):
+            is_header = (r_idx == 1)
+            is_zebra = (not is_header and r_idx % 2 == 1)
+            max_lines = 1
+            for c_out_idx, src_idx in enumerate(keep_indices, start=1):
+                raw_val = src_row[src_idx] if src_idx < len(src_row) else ""
+                clean_val = str(raw_val).strip()
+                if clean_val.startswith("'"):
+                    clean_val = clean_val[1:]
+
+                cell = ws.cell(row=r_idx, column=c_out_idx)
+                if not is_header and src_idx in numeric_source_indices and clean_val:
+                    num_s = re.sub(r"[^\d,.-]", "", clean_val)
+                    if "," in num_s and "." in num_s:
+                        num_s = num_s.replace(".", "").replace(",", ".")
+                    elif "," in num_s:
+                        num_s = num_s.replace(",", ".")
+                    try:
+                        cell.value = float(num_s)
+                        cell.number_format = "#,##0.00"
+                    except Exception:
+                        cell.value = clean_val
+                else:
+                    cell.value = clean_val
+
+                cell.border = border_cell
+                if is_header:
+                    cell.font = header_font
+                    cell.fill = header_fill
+                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                else:
+                    cell.font = body_font
+                    if is_zebra:
+                        cell.fill = zebra_fill
+                    horiz = "right" if src_idx in numeric_source_indices else ("center" if src_idx in (3, 15) else "left")
+                    cell.alignment = Alignment(horizontal=horiz, vertical="center", wrap_text=True)
+
+                disp_len = len(clean_val)
+                target_w = min(disp_len + 6, 42)
+                if target_w > col_widths[c_out_idx - 1]:
+                    col_widths[c_out_idx - 1] = target_w
+                if disp_len > 36:
+                    max_lines = max(max_lines, (disp_len // 34) + 1)
+
+            if not is_header:
+                ws.row_dimensions[r_idx].height = max(24, max_lines * 18)
+
+        for c_out_idx, w in enumerate(col_widths, start=1):
+            ws.column_dimensions[get_column_letter(c_out_idx)].width = max(14, w)
+
+        ws.row_dimensions[1].height = 32
+        ws.print_title_rows = "1:1"
+        ws.page_margins.left = 0.25
+        ws.page_margins.right = 0.25
+        ws.page_margins.top = 0.35
+        ws.page_margins.bottom = 0.35
+        ws.page_margins.header = 0.15
+        ws.page_margins.footer = 0.15
+        ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.page_setup.blackAndWhite = False
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+
+        wb.save(str(xlsx_path))
+        return xlsx_path
 
     def anteprima_pdf_fattura(self, inv: Dict[str, Any], modello_pdf: str = "comp") -> Path:
         """
