@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Utilità Fatture AdE</string>
+    <key>CFBundleDisplayName</key>
+    <string>Utilità Fatture AdE</string>
+    <key>CFBundleIdentifier</key>
+    <string>it.sctechnologies.utilitafattureade</string>
+    <key>CFBundleVersion</key>
+    <string>1.0.3</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.3</string>
+    <key>CFBundleExecutable</key>
+    <string>UtilitaFattureAdE</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+</dict>
+</plist>

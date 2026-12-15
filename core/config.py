@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 APP_NAME = "Utilità Fatture AdE"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 
 
 def _is_file_writable(file_path: Path) -> bool:
