@@ -15,5 +15,6 @@
   "log_retention_days": 15,
   "custom_browser_path": "",
   "mkt_pdf_model": "comp",
-  "save_xml_too": false
+  "save_xml_too": false,
+  "applied_update_version": "1.0.3"
 }

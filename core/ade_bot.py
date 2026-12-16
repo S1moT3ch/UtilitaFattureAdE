@@ -67,11 +67,13 @@ class AdeFattureSession:
         progress_callback: Optional[Callable[[float, str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         company_select_callback: Optional[Callable[[List[Dict[str, str]]], str]] = None,
+        target_cf_callback: Optional[Callable[[str], str]] = None,
     ):
         self.log_callback = log_callback or (lambda msg, lvl: print(f"[{lvl.upper()}] {msg}"))
         self.progress_callback = progress_callback or (lambda prog, text: None)
         self.cancel_event = cancel_event or threading.Event()
         self.company_select_callback = company_select_callback
+        self.target_cf_callback = target_cf_callback
 
         self.playwright = None
         self.browser: Optional[Browser] = None
@@ -87,6 +89,7 @@ class AdeFattureSession:
         self._captured_invoices_json: List[Dict[str, Any]] = []
         self._last_invoices_rows: List[Dict[str, Any]] = []
         self._period_cache: Dict[tuple, List[Dict[str, Any]]] = {}
+        self._browser_period_key: Optional[tuple] = None
 
     def log(self, message: str, level: str = "info"):
         try:
@@ -776,10 +779,15 @@ class AdeFattureSession:
         # Gestione eventuale Wizard utenza di lavoro su IvaServizi
         self._handle_ivaservizi_wizard(piva_target, tipo_utenza)
 
-        # Rileva Partita IVA attiva dalla testata di IvaServizi se disponibile
+        # Rileva Partita IVA / Denominazione attiva dalla testata di IvaServizi se disponibile
         try:
             body_txt = self.page.inner_text("body")
-            m_piva = re.search(r"Partita\s*IVA\s*(\d{11})|Per conto di:\s*(\d{11})", body_txt, re.IGNORECASE)
+            m_conto = re.search(r"per conto di:\s*([^\n]+)", body_txt, re.IGNORECASE)
+            if m_conto:
+                denom_h = m_conto.group(1).strip()
+                if denom_h and not re.fullmatch(r"\d{11}", denom_h):
+                    self.company_name = denom_h
+            m_piva = re.search(r"Partita\s*IVA\s*(\d{11})|Per conto di:[^\d]*(\d{11})", body_txt, re.IGNORECASE)
             if m_piva:
                 det = m_piva.group(1) or m_piva.group(2)
                 if det:
@@ -794,11 +802,16 @@ class AdeFattureSession:
                 "a:has-text('Fatture elettroniche e altri dati IVA'), button:has-text('Fatture elettroniche e altri dati IVA')"
             ).first
             try:
-                link_cons.wait_for(state="visible", timeout=15000)
+                link_cons.wait_for(state="visible", timeout=8000)
                 link_cons.scroll_into_view_if_needed()
                 self.log("Click su 'Fatture elettroniche e altri dati IVA'...", "info")
                 link_cons.click()
             except Exception:
+                if "instradamento" in self.page.url.lower():
+                    raise RuntimeError(
+                        "Il profilo selezionato non dispone del servizio 'Fatture elettroniche e altri dati IVA' "
+                        "(consultazione singola). Verifica la delega o seleziona 'Delega diretta' / 'Me stesso'."
+                    )
                 self.log("Navigazione diretta a cons-web/home...", "info")
                 self.page.goto(self.IVASERVIZI_CONS_HOME_URL, wait_until="domcontentloaded", timeout=20000)
 
@@ -811,6 +824,32 @@ class AdeFattureSession:
 
         self._wait_network_idle(2000)
         self.page.wait_for_timeout(800)
+
+        # Se company_name manca o è solo P.IVA/CF (es. selezione dal Wizard), recupera la denominazione completa da cons-services/rs/anagrafica
+        curr_cn = (self.company_name or "").strip()
+        if (
+            not curr_cn
+            or re.fullmatch(r"\d{11}|[A-Z0-9]{16}", curr_cn.upper())
+            or curr_cn.lower() in ("delegato per singolo soggetto", "funzionalità massive")
+        ):
+            try:
+                anag = self.page.evaluate("""async () => {
+                    const h = {};
+                    ['x-appl', 'x-b2bcookie', 'x-token'].forEach(k => {
+                        const v = window.localStorage.getItem(k);
+                        if (v) h[k] = v;
+                    });
+                    const r = await fetch('/cons/cons-services/rs/anagrafica?v=' + Date.now(), { headers: h });
+                    return r.ok ? await r.json() : null;
+                }""")
+                if isinstance(anag, dict):
+                    denom = (anag.get("denominazione") or anag.get("denominazione_cognomenome") or "").strip()
+                    if denom:
+                        self.company_name = denom
+                        self.log(f"Denominazione azienda rilevata: {denom}", "info")
+            except Exception:
+                pass
+
         self.log("Accesso a 'Fatture elettroniche e altri dati IVA' completato.", "success")
 
     def _handle_ivaservizi_wizard(self, piva_target: str, tipo_utenza: str):
@@ -839,7 +878,30 @@ class AdeFattureSession:
         is_incaricato = effettivo_tipo.lower() == "incaricato"
 
         try:
-            if is_incaricato:
+            radios_s1 = self.page.locator("input[name='tipoutenza']:visible").all()
+            if len(radios_s1) > 1 and self.company_select_callback:
+                label_map = {
+                    "mestesso": "Me stesso — Il soggetto opera per se stesso",
+                    "delegadiretta": "Delega diretta — Opera in nome proprio per conto del delegante",
+                    "intermediarionondelegato": "Intermediario non delegato — Art. 3, comma 3 (CF soggetto)",
+                    "incaricato": "Incaricato",
+                }
+                s1_opts: List[Dict[str, str]] = []
+                for r in radios_s1:
+                    r_val = (r.get_attribute("value") or "").strip()
+                    r_id = (r.get_attribute("id") or "").strip()
+                    nice = label_map.get(r_val.lower(), r_val or r_id)
+                    s1_opts.append({"value": r_val, "text": nice, "piva": "", "radio_id": r_id})
+
+                self.log(f"Rilevate {len(s1_opts)} utenze di lavoro nel wizard: richiesta scelta utente...", "info")
+                chosen_u = self.company_select_callback(s1_opts)
+                target_opt = next((o for o in s1_opts if chosen_u in (o["value"], o["text"])), s1_opts[0])
+                if target_opt.get("radio_id"):
+                    self.page.locator(f"#{target_opt['radio_id']}").check(force=True)
+                else:
+                    self.page.locator(f"input[name='tipoutenza'][value='{target_opt['value']}']").first.check(force=True)
+                self.tipo_utenza = target_opt["text"]
+            elif is_incaricato:
                 radio = self.page.locator("#tipoutenza-1, input[name='tipoutenza'][value='incaricato']").first
                 if radio.count() > 0:
                     radio.check(force=True)
@@ -861,31 +923,67 @@ class AdeFattureSession:
         except Exception as e:
             self.log(f"Avviso step 1 wizard: {e}", "debug")
 
-        # Step 2: eventuale scelta P.IVA (sia <select> sia Radio Button, come in Utilita-Corrispettivi)
+        # Step 2: eventuale inserimento CF soggetto (intermediario) oppure scelta P.IVA (<select> / radio)
+        def _try_fill_cf_input() -> bool:
+            inp_cf = self.page.locator("input#cf:visible, input[name='cf']:visible").first
+            if inp_cf.count() > 0 and inp_cf.is_visible():
+                self.log("Rilevato campo 'Codice fiscale del soggetto per cui operare'...", "info")
+                cand_cf = (piva_target or "").strip().upper()
+                is_valid_target = bool(
+                    re.fullmatch(r"\d{11}|[A-Z]{6}\d{2}[A-Z]\d{2}[A-Z]\d{3}[A-Z]", cand_cf)
+                    and cand_cf != (self._cf_logged or "").upper()
+                )
+                target_cf = cand_cf if is_valid_target else ""
+                if not target_cf and self.target_cf_callback:
+                    target_cf = (self.target_cf_callback(
+                        "Inserisci il Codice Fiscale (o Partita IVA) del soggetto per cui operare:"
+                    ) or "").strip().upper()
+                if not target_cf:
+                    raise AdeAuthenticationError("Codice fiscale del soggetto per cui operare non inserito.")
+
+                inp_cf.fill(target_cf)
+                inp_cf.dispatch_event("input")
+                inp_cf.dispatch_event("change")
+                self.active_piva = target_cf
+                self.page.wait_for_timeout(300)
+
+                btn_p = self.page.locator("button:has-text('Procedi'):visible, button[type='submit']:visible, a:has-text('Procedi'):visible").first
+                if btn_p.is_visible():
+                    btn_p.click()
+                    self.page.wait_for_timeout(800)
+                return True
+            return False
+
         try:
             try:
                 self.page.locator(
-                    "select, [role='combobox'], text='SCEGLI PARTITA IVA', text='Selezione partita IVA', button:has-text('Conferma'):visible"
+                    "select, [role='combobox'], input#cf:visible, input[name='cf']:visible, "
+                    "text='SCEGLI PARTITA IVA', text='SCEGLI PER CHI OPERARE', button:has-text('Conferma'):visible"
                 ).first.wait_for(state="attached", timeout=10000)
             except Exception:
                 pass
 
-            select_elem = self.page.locator("select, [role='combobox']").first
-            is_conf_ready = False
-            try:
-                is_conf_ready = self.page.locator("button:has-text('Conferma'):visible").first.is_visible()
-            except Exception:
-                pass
-
-            has_step_select = False
-            try:
-                if select_elem.count() > 0 and not is_conf_ready:
-                    select_elem.wait_for(state="attached", timeout=5000)
-                    has_step_select = True
-                elif select_elem.is_visible():
-                    has_step_select = True
-            except Exception:
-                has_step_select = (select_elem.count() > 0)
+            handled_cf = _try_fill_cf_input()
+            if handled_cf:
+                select_elem = None
+                is_conf_ready = True
+                has_step_select = False
+            else:
+                select_elem = self.page.locator("select, [role='combobox']").first
+                is_conf_ready = False
+                try:
+                    is_conf_ready = self.page.locator("button:has-text('Conferma'):visible").first.is_visible()
+                except Exception:
+                    pass
+                has_step_select = False
+                try:
+                    if select_elem.count() > 0 and not is_conf_ready:
+                        select_elem.wait_for(state="attached", timeout=5000)
+                        has_step_select = True
+                    elif select_elem.is_visible():
+                        has_step_select = True
+                except Exception:
+                    has_step_select = (select_elem.count() > 0)
 
             if has_step_select:
                 # Attendi popolamento asincrono delle <option> da Angular
@@ -990,6 +1088,7 @@ class AdeFattureSession:
                     if btn_proc2.is_visible():
                         btn_proc2.click()
                         self.page.wait_for_timeout(800)
+                        _try_fill_cf_input()
         except Exception as e_wiz2:
             self.log(f"Avviso step 2 wizard: {e_wiz2}", "debug")
 
@@ -1126,6 +1225,7 @@ class AdeFattureSession:
         rows = self._estrai_righe_fatture_tabella(tipo_clean)
         self._last_invoices_rows = rows
         self._period_cache[cache_key] = list(rows)
+        self._browser_period_key = cache_key
         self.update_progress(1.0, f"Trovate {len(rows)} {label_tipo.lower()}.")
         self.log(f"Caricate {len(rows)} {label_tipo.lower()} per il periodo richiesto.", "success")
         return rows
@@ -1181,12 +1281,25 @@ class AdeFattureSession:
                     max_al = (inp_t.get_attribute("max") or "").strip() or date.today().strftime("%Y-%m-%d")
                     eff_iso_dt = min(iso_dt, max_al) if re.match(r"^\d{4}-\d{2}-\d{2}$", iso_dt) and re.match(r"^\d{4}-\d{2}-\d{2}$", max_al) else iso_dt
                     eff_dt = "/".join(reversed(eff_iso_dt.split("-"))) if eff_iso_dt != iso_dt and "-" in eff_iso_dt else dt
-                    inp_f.fill(iso_df if t_f == "date" else df)
-                    inp_t.fill(eff_iso_dt if t_t == "date" else eff_dt)
-                    inp_f.dispatch_event("input")
-                    inp_t.dispatch_event("input")
-                    inp_f.dispatch_event("change")
-                    inp_t.dispatch_event("change")
+                    val_f = iso_df if t_f == "date" else df
+                    val_t = eff_iso_dt if t_t == "date" else eff_dt
+                    curr_t = (inp_t.input_value() or "").strip()
+                    # Se ci si sposta in avanti (es. Q1 -> Q4), aggiorna prima #al e poi #dal per non violare dal <= al
+                    if re.match(r"^\d{4}-\d{2}-\d{2}$", eff_iso_dt) and re.match(r"^\d{4}-\d{2}-\d{2}$", curr_t) and eff_iso_dt > curr_t:
+                        inp_t.fill(val_t)
+                        inp_t.dispatch_event("input")
+                        inp_t.dispatch_event("change")
+                        inp_f.fill(val_f)
+                        inp_f.dispatch_event("input")
+                        inp_f.dispatch_event("change")
+                    else:
+                        inp_f.fill(val_f)
+                        inp_f.dispatch_event("input")
+                        inp_f.dispatch_event("change")
+                        inp_t.fill(val_t)
+                        inp_t.dispatch_event("input")
+                        inp_t.dispatch_event("change")
+                    self.page.wait_for_timeout(150)
                     filled = True
                     break
             except Exception:
@@ -1235,8 +1348,9 @@ class AdeFattureSession:
                     last_val = opts[-1].get_attribute("value") or opts[-1].inner_text().strip()
                     if page_size_sel.input_value() != last_val:
                         page_size_sel.select_option(value=last_val)
-                        self.page.wait_for_timeout(700)
-                        self._wait_network_idle(1500)
+                        page_size_sel.dispatch_event("change")
+                        self.page.wait_for_timeout(1000)
+                        self._wait_network_idle(2000)
         except Exception:
             pass
 
@@ -1290,20 +1404,30 @@ class AdeFattureSession:
                 all_rows.append(row_dict)
 
             # Verifica presenza pulsante pagina successiva
+            first_row_sig = (dom_rows[0]["tds"] if dom_rows else None)
             next_clicked = False
             for next_sel in [
-                "a[aria-label='Successiva']:not(.disabled)",
-                "button[aria-label='Successiva']:not([disabled])",
-                "li.page-item:not(.disabled) a:has-text('›')",
-                "li.page-item:not(.disabled) a:has-text('Successiva')",
-                "button:has-text('Avanti'):not([disabled])",
+                "button.page-link:has-text('Pagina Successiva'):not([disabled]):visible",
+                "button:has-text('Pagina Successiva'):not([disabled]):visible",
+                "a.page-link:has-text('Pagina Successiva'):not(.disabled):visible",
+                "a[aria-label='Successiva']:not(.disabled):visible",
+                "button[aria-label='Successiva']:not([disabled]):visible",
+                "li.page-item:not(.disabled) a:has-text('›'):visible",
+                "li.page-item:not(.disabled) a:has-text('Successiva'):visible",
+                "button:has-text('Avanti'):not([disabled]):visible",
             ]:
                 try:
                     nxt = self.page.locator(next_sel).first
-                    if nxt.is_visible() and nxt.is_enabled():
+                    if nxt.count() > 0 and nxt.is_visible() and nxt.is_enabled():
                         nxt.click()
-                        self.page.wait_for_timeout(1000)
+                        self.page.wait_for_timeout(600)
                         self._wait_network_idle(2000)
+                        # Attendi che la prima riga cambi rispetto alla pagina precedente
+                        for _ in range(15):
+                            new_first = self.page.evaluate("() => { const tr = document.querySelector('table tbody tr'); return tr ? Array.from(tr.querySelectorAll('td')).map(td => td.innerText.replace(/\\s+/g, ' ').trim()) : null; }")
+                            if new_first and new_first != first_row_sig:
+                                break
+                            self.page.wait_for_timeout(200)
                         page_num += 1
                         next_clicked = True
                         break
@@ -1355,6 +1479,7 @@ class AdeFattureSession:
         date_to: str = "",
         export_csv: bool = True,
         selected_only: bool = False,
+        tipo_fattura: str = "",
     ) -> Dict[str, Any]:
         """
         Per ciascuna fattura selezionata:
@@ -1370,7 +1495,7 @@ class AdeFattureSession:
         if total == 0:
             return {"downloaded": 0, "failed": 0, "files": [], "dest_dir": base_output_dir, "csv_file": ""}
 
-        comp_name = sanitize_filename(self.company_name or self.active_piva or self._cf_logged or "Azienda", 60)
+        comp_name = sanitize_filename(self.company_name or self.active_piva or self._cf_logged or "Azienda", 80)
         df_dash = (date_from or date.today().strftime("%d/%m/%Y")).strip().replace("/", "-")
         dt_dash = (date_to or date.today().strftime("%d/%m/%Y")).strip().replace("/", "-")
         folder_name = sanitize_filename(f"{df_dash}_{dt_dash}_{comp_name}", 100)
@@ -1519,6 +1644,12 @@ class AdeFattureSession:
             self._check_cancel()
             self.update_progress(0.95, "Esportazione tabella CSV e XLSX...")
             try:
+                tipo_hint = tipo_fattura or (invoices[0].get("tipo_fattura", "") if invoices else "")
+                tipo_clean = "ricevute" if "ricev" in tipo_hint.lower() else "emesse"
+                desired_key = (tipo_clean, (date_from or "").strip(), (date_to or "").strip())
+                if self._browser_period_key != desired_key or f"/fatture/{tipo_clean}" not in (self.page.url or "").lower():
+                    self.log(f"Sincronizzazione tabella portale AdE per esportazione CSV ({desired_key[1]} - {desired_key[2]})...", "info")
+                    self.carica_elenco_fatture(tipo_fattura=tipo_clean, date_from=date_from, date_to=date_to, force_refresh=True)
                 csv_path = self._esporta_tabella_csv(dest_dir, folder_name, invoices, filter_to_rows=selected_only)
                 csv_path_str = str(csv_path)
                 self.log(f"CSV esportato: {csv_path.name}", "success")
@@ -1635,9 +1766,9 @@ class AdeFattureSession:
         num_idx = next((i for i, h in enumerate(header) if "numero" in h.lower()), None)
         dt_idx = next((i for i, h in enumerate(header) if "data emiss" in h.lower()), None)
 
-        target_sdis = {str(r.get("id_sdi", "")).strip().lstrip("'") for r in target_rows if r.get("id_sdi")}
+        target_sdis = {str(r.get("id_sdi", "")).strip().strip("'").strip() for r in target_rows if r.get("id_sdi")}
         target_pairs = {
-            (str(r.get("numero", "")).strip().lstrip("'"), str(r.get("data_emissione", "")).strip().lstrip("'"))
+            (str(r.get("numero", "")).strip().strip("'").strip(), str(r.get("data_emissione", "")).strip().strip("'").strip())
             for r in target_rows if r.get("numero")
         }
 
@@ -1645,12 +1776,12 @@ class AdeFattureSession:
         for row in rows[1:]:
             matched = False
             if sdi_idx is not None and sdi_idx < len(row):
-                val_sdi = row[sdi_idx].strip().lstrip("'")
+                val_sdi = row[sdi_idx].strip().strip("'").strip()
                 if val_sdi and val_sdi in target_sdis:
                     matched = True
             if not matched and num_idx is not None and num_idx < len(row):
-                v_num = row[num_idx].strip().lstrip("'")
-                v_dt = row[dt_idx].strip().lstrip("'") if (dt_idx is not None and dt_idx < len(row)) else ""
+                v_num = row[num_idx].strip().strip("'").strip()
+                v_dt = row[dt_idx].strip().strip("'").strip() if (dt_idx is not None and dt_idx < len(row)) else ""
                 if (v_num, v_dt) in target_pairs or (not v_dt and any(v_num == p[0] for p in target_pairs)):
                     matched = True
             if matched:
@@ -1710,9 +1841,7 @@ class AdeFattureSession:
             max_lines = 1
             for c_out_idx, src_idx in enumerate(keep_indices, start=1):
                 raw_val = src_row[src_idx] if src_idx < len(src_row) else ""
-                clean_val = str(raw_val).strip()
-                if clean_val.startswith("'"):
-                    clean_val = clean_val[1:]
+                clean_val = str(raw_val).strip().strip("'").strip()
 
                 cell = ws.cell(row=r_idx, column=c_out_idx)
                 if not is_header and src_idx in numeric_source_indices and clean_val:
@@ -2067,6 +2196,7 @@ class AdeWorker(threading.Thread):
         progress_callback: Optional[Callable[[float, str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         company_select_callback: Optional[Callable[[List[Dict[str, str]]], str]] = None,
+        target_cf_callback: Optional[Callable[[str], str]] = None,
     ):
         super().__init__(daemon=True)
         self.queue = queue.Queue()
@@ -2074,6 +2204,7 @@ class AdeWorker(threading.Thread):
         self.progress_callback = progress_callback
         self.cancel_event = cancel_event
         self.company_select_callback = company_select_callback
+        self.target_cf_callback = target_cf_callback
         self.session: Optional[AdeFattureSession] = None
         self.running = True
 
@@ -2088,6 +2219,7 @@ class AdeWorker(threading.Thread):
             self.progress_callback,
             self.cancel_event,
             self.company_select_callback,
+            self.target_cf_callback,
         )
         while self.running:
             try:

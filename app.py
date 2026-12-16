@@ -541,7 +541,11 @@ class CompanySelectorDialog(ctk.CTkToplevel):
 
     def __init__(self, master, options: List[Dict[str, str]]):
         super().__init__(master)
-        self.title("Seleziona Ditta / Partita IVA")
+        is_utenza_choice = any(
+            (item.get("value") or "").lower() in ("mestesso", "delegadiretta", "intermediarionondelegato", "incaricato")
+            for item in options
+        )
+        self.title("Seleziona Utenza di Lavoro" if is_utenza_choice else "Seleziona Ditta / Partita IVA")
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)
@@ -568,13 +572,17 @@ class CompanySelectorDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="🏢 Seleziona l'Azienda di Lavoro",
+            text="👤 Seleziona l'Utenza di Lavoro" if is_utenza_choice else "🏢 Seleziona l'Azienda di Lavoro",
             font=ctk.CTkFont(size=16, weight="bold"),
         ).pack(padx=16, pady=(12, 3), anchor="w")
 
         ctk.CTkLabel(
             card,
-            text="Questa utenza dispone di più Partite IVA / deleghe attive.\nScegli la ditta con cui desideri operare:",
+            text=(
+                "Questa utenza dispone di più modalità operative su Fatture e Corrispettivi.\nScegli con quale profilo desideri accedere:"
+                if is_utenza_choice
+                else "Questa utenza dispone di più Partite IVA / deleghe attive.\nScegli la ditta con cui desideri operare:"
+            ),
             font=ctk.CTkFont(size=12),
             text_color=("gray40", "gray60"),
             justify="left",
@@ -639,6 +647,98 @@ class CompanySelectorDialog(ctk.CTkToplevel):
     def _confirm(self):
         chosen_label = self.combo_var.get()
         self.result = self._opt_map.get(chosen_label, self.options[0]["value"] if self.options else "")
+        self.destroy()
+
+
+class TargetSubjectDialog(ctk.CTkToplevel):
+    """Finestra modale per inserire il Codice Fiscale / P.IVA del soggetto per cui operare (Intermediario)."""
+
+    def __init__(self, master, prompt_msg: str = ""):
+        super().__init__(master)
+        self.title("Scegli per chi operare — Intermediario")
+        self.resizable(False, False)
+        self.transient(master)
+        apply_window_icon(self)
+
+        scale = self._get_window_scaling() if hasattr(self, "_get_window_scaling") else 1.0
+        actual_w = int(round(500 * scale))
+        actual_h = int(round(215 * scale))
+        if master is not None and master.winfo_ismapped() and master.winfo_width() > 100:
+            x = master.winfo_rootx() + max(0, (master.winfo_width() - actual_w) // 2)
+            y = master.winfo_rooty() + max(0, (master.winfo_height() - actual_h) // 2)
+        else:
+            sw = int(round(self.winfo_screenwidth() * scale))
+            sh = int(round(self.winfo_screenheight() * scale))
+            x = max(0, (sw - actual_w) // 2)
+            y = max(0, (sh - actual_h) // 2)
+        self.geometry(f"500x215+{x}+{y}")
+        self.after(150, self._activate_modal)
+
+        self.result: str = ""
+
+        card = ctk.CTkFrame(self, corner_radius=12, fg_color=("gray95", "gray15"))
+        card.pack(fill="both", expand=True, padx=12, pady=12)
+
+        ctk.CTkLabel(
+            card,
+            text="🧾 Scegli per chi operare",
+            font=ctk.CTkFont(size=16, weight="bold"),
+        ).pack(padx=16, pady=(12, 3), anchor="w")
+
+        ctk.CTkLabel(
+            card,
+            text=prompt_msg or "Inserisci il Codice Fiscale (o Partita IVA) del soggetto per cui operare:",
+            font=ctk.CTkFont(size=12),
+            text_color=("gray40", "gray60"),
+            justify="left",
+        ).pack(padx=16, pady=(0, 10), anchor="w")
+
+        self.entry_cf = ctk.CTkEntry(
+            card,
+            placeholder_text="Es. BRCMRA75R07A662L",
+            height=38,
+            corner_radius=8,
+            font=ctk.CTkFont(size=13),
+        )
+        self.entry_cf.pack(fill="x", padx=16, pady=(0, 12))
+
+        btn_box = ctk.CTkFrame(card, fg_color="transparent")
+        btn_box.pack(fill="x", padx=16, pady=(0, 8))
+
+        ctk.CTkButton(
+            btn_box,
+            text="Conferma e Continua",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            height=38,
+            corner_radius=8,
+            fg_color="#0f766e",
+            hover_color="#115e59",
+            command=self._confirm,
+        ).pack(fill="x")
+
+        self.bind("<Return>", lambda e: self._confirm())
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+
+    def _activate_modal(self):
+        try:
+            if not self.winfo_exists():
+                return
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(200, lambda: self.winfo_exists() and self.attributes("-topmost", False))
+            self.focus_force()
+            self.grab_set()
+            self.entry_cf.focus_set()
+        except Exception:
+            pass
+
+    def _confirm(self):
+        self.result = self.entry_cf.get().strip().upper()
+        self.destroy()
+
+    def _cancel(self):
+        self.result = ""
         self.destroy()
 
 
@@ -2453,6 +2553,7 @@ class UtilitaFattureApp(ctk.CTk):
                 progress_callback=self._update_progress_ui,
                 cancel_event=self.cancel_event,
                 company_select_callback=self._ask_company_from_worker,
+                target_cf_callback=self._ask_target_cf_from_worker,
             )
             self.worker.start()
 
@@ -2472,6 +2573,27 @@ class UtilitaFattureApp(ctk.CTk):
                 log_to_file(f"_ask_company_from_worker: selezionato {holder['val']}", "DEBUG")
             except Exception as e:
                 log_to_file(f"Errore _ask_company_from_worker: {e}", "ERROR")
+            finally:
+                ev.set()
+
+        self.after(0, _show)
+        ev.wait()
+        return holder["val"]
+
+    def _ask_target_cf_from_worker(self, prompt_msg: str) -> str:
+        ev = threading.Event()
+        holder = {"val": ""}
+
+        def _show():
+            try:
+                if self.state() == "iconic":
+                    self.deiconify()
+                    self.lift()
+                dlg = TargetSubjectDialog(self, prompt_msg)
+                self.wait_window(dlg)
+                holder["val"] = dlg.result
+            except Exception as e:
+                log_to_file(f"Errore _ask_target_cf_from_worker: {e}", "ERROR")
             finally:
                 ev.set()
 
@@ -2832,6 +2954,8 @@ class UtilitaFattureApp(ctk.CTk):
         self.cancel_event.clear()
         self._show_screen("progress")
 
+        tipo_dl = self._current_tipo_fattura
+
         def _task(sess: AdeFattureSession):
             return sess.scarica_xml_e_csv_fatture(
                 invoices=targets,
@@ -2840,6 +2964,7 @@ class UtilitaFattureApp(ctk.CTk):
                 date_to=dt,
                 export_csv=True,
                 selected_only=selected_only,
+                tipo_fattura=tipo_dl,
             )
 
         def _on_ok(res):

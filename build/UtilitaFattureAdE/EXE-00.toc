@@ -71,7 +71,7 @@
  [],
  False,
  False,
- 1797357547,
+ 1797421334,
  [('runw.exe',
    'C:\\Users\\canto\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\site-packages\\PyInstaller\\bootloader\\Windows-64bit-intel\\runw.exe',
    'EXECUTABLE')],

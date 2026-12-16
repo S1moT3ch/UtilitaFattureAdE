@@ -1,7 +1,7 @@
 ; Inno Setup Script per Utilità Fatture AdE — SCTechnologies
 
 #define MyAppName "Utilità Fatture AdE"
-#define MyAppVersion "1.0.3"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "SCTechnologies"
 #define MyAppExeName "UtilitaFattureAdE.exe"
 
